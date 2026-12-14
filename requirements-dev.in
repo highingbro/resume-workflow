@@ -1,0 +1,3 @@
+# 测试工具；用 local 的锁定版本做约束，两份锁文件一起装不会冲突
+-c requirements-local.lock
+pytest

@@ -1,0 +1,8 @@
+# GitHub Actions 上的岗位发现（§13）。不装浏览器和界面
+requests
+pydantic
+psycopg[binary]
+numpy
+beautifulsoup4
+PyYAML
+fastembed

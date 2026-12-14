@@ -1,0 +1,3 @@
+# 只监听本机（§13）：不设 address 时 Streamlit 会监听所有网卡，同一网络里的人能打开审核队列
+[server]
+address = "127.0.0.1"

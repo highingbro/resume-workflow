@@ -1,0 +1,16 @@
+# 密钥与本机数据（§13）：个人资料、敏感预设、LLM 请求日志、手动计时、经历卡片草稿
+.env
+local/
+*.db
+
+# 设计文档含个人求职数据，不进公开仓库
+*.pdf
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# fastembed 模型缓存（Actions 用 actions/cache 单独缓存）
+.cache/

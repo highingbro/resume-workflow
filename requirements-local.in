@@ -1,0 +1,8 @@
+# 本机与 CI：云端的全部 + 浏览器、申请流程、界面、排序模型
+-r requirements-cloud.in
+playwright
+langgraph
+langgraph-checkpoint-postgres
+streamlit
+scikit-learn
+python-dotenv

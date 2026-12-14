@@ -1,0 +1,236 @@
+# 技能关键词表。改完运行 python -m tracker extract 即可更新关键词结果，不花钱。
+#
+# 来源：application-tracker/skill_taxonomy.yaml @ ecc67de（2026-12-13）
+# workflow 增补：Transformer、OCR、Logistic Regression、PyMuPDF、MyBatis、JWT、Playwright
+#
+# 写法：标准名: [其他写法]
+# - 标准名本身也会匹配；不分大小写，空格也匹配连字符，结尾可带 s
+# - /…/ 是区分大小写的正则，用于 R、Go、Excel 这类容易认错的词；写了正则就不再自动匹配标准名
+# - 专业名称（Statistics、Computer Science）和太泛的词（AI、API）不收
+
+technical:
+  Languages:
+    Python: [python3]
+    SQL:
+    Java:
+    JavaScript:
+    TypeScript:
+    C++: ['/C\+\+(?:\d\d)?/']
+    C#:
+    C: ['/(?<!Objective )(?<![.])C(?=, |\/C| or | and |\)| programming)/']
+    Objective-C: [objective c]
+    Go: [golang, '/(?:(?<=, )|(?<=\/)|(?<=\/ )|(?<=\bor )|(?<=\band ))Go(?! to\b)|Go(?=,|\/| \(Golang)/']
+    R: ['/(?<![&.])R(?!\s?&|-|\.\w)/']
+    Rust: ['/Rust/']
+    Scala:
+    Swift: ['/Swift/']
+    Kotlin:
+    Ruby:
+    PHP:
+    Perl:
+    MATLAB:
+    SAS: ['/SAS/']
+    Stata:
+    Bash: [shell script, shell scripting, kornshell]
+    HTML:
+    CSS:
+    VBA:
+    Assembly: ['/[Aa]ssembly(?=,| language)/']
+
+  AI and ML:
+    Machine Learning: [machine learning, '/ML/']
+    Deep Learning: [neural network]
+    NLP: [natural language processing]
+    Computer Vision:
+    OCR: [optical character recognition, PaddleOCR, Tesseract]
+    Reinforcement Learning: [rlhf]
+    Generative AI: [gen ai, genai]
+    LLMs: [llm, large language model]
+    RAG: ['/RAG/', retrieval augmented generation, retrieval augmented]
+    AI Agents: [ai agent, agentic, llm agent, multi agent]
+    MCP: ['/MCP/', model context protocol]
+    Prompt Engineering: [prompt design]
+    Fine-tuning: [fine tuning, fine tune]
+    Embeddings: [embedding]
+    Transformer: [transformer architecture, transformer model]
+    Vector Databases: [vector database, vector db, vector store, vector search]
+    Knowledge Graphs: [knowledge graph]
+    Recommender Systems: [recommendation system, recommender system]
+    Logistic Regression:
+    Time Series:
+    MLOps: [ml ops, llmops]
+    PyTorch:
+    TensorFlow:
+    Keras:
+    JAX: ['/JAX/']
+    scikit-learn: [scikit learn, sklearn]
+    XGBoost:
+    Hugging Face: [huggingface]
+    LangChain:
+    LangGraph:
+    LlamaIndex: [llama index]
+    CrewAI:
+    AutoGen: ['/AutoGen/']
+    Semantic Kernel:
+    OpenAI API: [openai agents sdk, openai sdk, azure openai]
+    Claude: ['/Claude(?! Code)/']
+    Gemini: ['/Gemini/']
+    ChatGPT:
+    MLflow:
+    Pinecone:
+    FAISS:
+    CUDA:
+
+  AI coding tools:
+    Claude Code:
+    Cursor: ['/Cursor/']
+    GitHub Copilot:
+    Codex: ['/Codex/']
+
+  Data:
+    pandas:
+    NumPy:
+    SciPy:
+    Matplotlib:
+    Jupyter:
+    PyMuPDF:
+    Spark: ['/Spark/', pyspark]
+    Hadoop:
+    Kafka:
+    Airflow:
+    dbt: ['/dbt/']
+    ETL: [elt]
+    Data Pipelines: [data pipeline]
+    Data Warehousing: [data warehouse]
+    Data Modeling: [data modelling]
+    Data Visualization: [data visualisation]
+    A/B Testing: [a/b test]
+    Snowflake:
+    Databricks:
+    BigQuery:
+    Redshift:
+    Microsoft Fabric:
+    Tableau:
+    Power BI: [powerbi]
+    Looker:
+    Cognos:
+    Alteryx:
+    Streamlit:
+    Excel: ['/Excel(?! (?:in|at)\b)/']
+    Google Sheets:
+
+  Databases:
+    PostgreSQL: [postgres]
+    MySQL:
+    SQL Server: [mssql]
+    Oracle: ['/Oracle/']
+    SQLite:
+    MongoDB:
+    Redis:
+    DynamoDB:
+    Elasticsearch: [opensearch]
+    Neo4j:
+    NoSQL:
+
+  Web and backend:
+    REST APIs: ['/REST(?:ful)?/', restful]
+    GraphQL:
+    Microservices: [microservice]
+    Node.js: [nodejs, '/Node(?:\.js)?/']
+    React: ['/React(?:\.js)?(?! Native)/']
+    React Native:
+    Next.js: [nextjs]
+    Vue: ['/Vue(?:\.js)?/']
+    Angular:
+    Django:
+    Flask:
+    FastAPI:
+    Spring: ['/Spring (?:Boot|Framework)/']
+    MyBatis: [mybatis plus]
+    .NET: [asp.net]
+    Flutter:
+    OAuth:
+    JWT: [json web token]
+    JSON:
+
+  Cloud and DevOps:
+    AWS: [amazon web services]
+    Azure:
+    GCP: [google cloud]
+    AWS Lambda: ['/Lambda/']
+    Amazon S3: ['/S3/']
+    Amazon Bedrock: ['/Bedrock/']
+    SageMaker:
+    Docker:
+    Kubernetes: [k8s]
+    Terraform:
+    Ansible:
+    CI/CD: [continuous integration]
+    GitHub Actions:
+    Jenkins:
+    Git: [version control]
+    GitHub: ['/GitHub(?! (?:Copilot|Actions))/']
+    GitLab:
+    Bitbucket:
+    Linux: [unix]
+    PowerShell:
+
+  Automation and business tools:
+    Zapier:
+    n8n:
+    Make: ['/Make\.com/']
+    Power Automate:
+    Power Apps:
+    Microsoft Copilot: [copilot studio]
+    SharePoint:
+    Salesforce:
+    SAP: ['/SAP/']
+    ServiceNow:
+    Airtable:
+    Notion: ['/Notion/']
+    Retool:
+    Microsoft Office: [ms office, microsoft 365, office 365, microsoft word, powerpoint]
+
+  Engineering practice:
+    Data Structures and Algorithms: [data structure]
+    Object-Oriented Programming: [object oriented, oop]
+    Agile: ['/Agile/', scrum]
+    Unit Testing: [unit test, pytest]
+    Selenium:
+    Playwright:
+    Jira:
+    Figma:
+    Unity: ['/Unity(?! Catalog)/']
+    Unreal Engine:
+    IoT: ['/IoT/']
+    ROS: ['/ROS ?2?/']
+
+# 不算技术栈，单独统计
+soft:
+  Communication: [communication skill, communicate clearly, communicate effectively, written communication, verbal communication, oral communication, communicator, '/[Cc]ommunication(?=, | and )/']
+  Teamwork: [collaboration skill, team player, work collaboratively, collaborative, work in a team, work within a team, collaborate effectively]
+  Problem Solving: [problem solver, solve problems]
+  Analytical Thinking: [analytical skill, analytical thinking, analytical mindset, '/[Aa]nalytical(?=, | and )/']
+  Critical Thinking:
+  Attention to Detail: [detail oriented]
+  Independence: [work independently, self starter, self motivated, self directed, self direction]
+  Curiosity: [curious]
+  Willingness to Learn: [eager to learn, willing to learn, learn quickly, quick learner, fast learner]
+  Ownership: [take ownership, sense of ownership]
+  Initiative: [take initiative, proactive]
+  Time Management: [organizational skill, time management skill, prioritize]
+  Adaptability: [adaptable, ambiguity]
+  Presentation Skills: [present findings, present results]
+  Leadership Skills:
+
+# 岗位方向，每份 JD 只选一个最主要的。说明会写进给 LLM 的提示词
+directions:
+  AI Engineering: building applications on top of existing models, such as LLM features, agents, RAG or AI workflow automation
+  Machine Learning: training, fine-tuning, evaluating or researching models, including NLP and computer vision
+  Data Science: statistical modeling, prediction, experiments and analysis to answer business or research questions
+  Data Analytics: reporting, dashboards, business intelligence and descriptive analysis
+  Data Engineering: data pipelines, warehouses, databases and data platforms
+  Backend: server-side services, APIs and infrastructure
+  Full-Stack / Frontend: user-facing web or mobile development, alone or together with backend work
+  Software Engineering: software development that does not clearly fit one of the more specific directions
+  Other: the main work is not software, data or AI development, such as product, operations, design or IT support

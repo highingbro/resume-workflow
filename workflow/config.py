@@ -1,0 +1,37 @@
+"""全局配置。密钥和连接串只从环境变量读；这里只放不是秘密的常量。
+
+数值都是初值，等实测后再调。
+"""
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+LOCAL_DIR = BASE_DIR / "local"
+PROMPT_DIR = BASE_DIR / "prompts"
+TAXONOMY_PATH = DATA_DIR / "skill_taxonomy.yaml"
+PROFILE_PATH = Path(os.environ.get("PROFILE_PATH") or LOCAL_DIR / "profile.yaml")
+
+# ---------- LLM（阿里云百炼，只用免费额度）----------
+LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+LLM_MODEL = os.environ.get("LLM_MODEL", "deepseek-v4.1-flash")  # 换模型由用户手动改
+LLM_TOKEN_CAP = 100_000        # 每个模型的免费额度上限，用量按模型分开记在 llm_usage 表
+LLM_TOKEN_MARGIN = 5_000       # 剩余不足这么多就不再发起新调用，单次调用的用量事先不知道
+LLM_TIMEOUT = 120
+MAX_RETRIES = 1                # 网络请求、LLM 调用、Pydantic 校验失败，一律最多重试 1 次
+
+# ---------- Embedding（本机计算，不用百炼）----------
+EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+EMBED_DIM = 384
+EMBED_MAX_TOKENS = 512         # 模型单段输入上限，JD 切块不能超过
+
+# ---------- 岗位发现（§6、§8）----------
+TIME_BUDGET_MIN = 35           # 单次 discover 运行上限；Actions job 超时是 45
+BAD_RATIO = 0.2                # listings.json 坏记录超过这个比例才判定格式变了
+MIN_INTERVAL = 1.0             # 同一 host 两次请求的最小间隔（秒）
+MAX_JD_CHARS = 8_000           # 认不出段落标题时，保留全文的截断长度
+RECENCY_TAU_DAYS = 14          # recency = exp(-发布天数 / τ)
+
+# ---------- 界面（§12）----------
+DISPLAY_TOP_N = 10
