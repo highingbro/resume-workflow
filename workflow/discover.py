@@ -1,8 +1,8 @@
 """每日岗位发现（§6、§8），在 GitHub Actions 上运行，也可以在本机运行。
 
-目前实现漏斗的 0–3 阶段：
-  0. 汇总表和目标公司接口 → 1. 元数据过滤 → 2. 库内去重 → 3. 读 JD 并清洗
-规则硬过滤、粗排、LLM 抽取和打分（4–7）在后面的任务里接到 read_jds 之后。
+目前实现漏斗的 0–4 阶段：
+  0. 汇总表和目标公司接口 → 1. 元数据过滤 → 2. 库内去重 → 3. 读 JD 并清洗 → 4. 规则硬过滤
+粗排、LLM 抽取和打分（5–7）在后面的任务里接到 apply_rules 之后。
 
 - 第 0–2 阶段很便宜，每次都完整跑一遍、成批写库；求职条件改了，已有岗位的元数据过滤结果也会更新。
 - 第 3 阶段每个岗位单独提交；接近 TIME_BUDGET_MIN 就不再领取新岗位，正常退出，下次从没处理完的继续。
@@ -27,9 +27,10 @@ from psycopg.types.json import Jsonb
 
 from workflow import config, db, settings
 from workflow.dedupe.match import JobIndex, company_norm, title_norm, url_norm
+from workflow.extract import hard, rules
 from workflow.filters import meta_reason
 from workflow.jd.acquire import get_jd
-from workflow.jd.clean import clean_jd
+from workflow.jd.clean import clean_jd, rule_text
 from workflow.jd.fetch import JobGone, JobPageError
 from workflow.settings import JobCriteria
 from workflow.sources import ashby, greenhouse, simplify, targets
@@ -237,6 +238,47 @@ def read_jds(conn: psycopg.Connection, by_id: dict[int, Group], deadline: float,
         funnel[f"3_fetched_{platform}"] += 1
 
 
+# ---------- 阶段 4：规则硬过滤 ----------
+
+_RULE_UPDATE = """
+update jobs set
+  status = case when %(reason)s::text is not null then 'filtered_out' else 'new' end,
+  filter_reason = %(reason)s::text,
+  features = coalesce(features, '{}'::jsonb) || %(features)s
+where id = %(id)s
+"""
+
+
+def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter) -> None:
+    """对有 JD、还没按当前规则版本检查过的岗位跑硬条件，并用词表找出 JD 里的技能。
+
+    上一版规则过滤掉的岗位也重查：规则改宽了，它们会回到 new。
+    """
+    rows = conn.execute(
+        "select j.id, j.title, j.terms, j.locations, d.sections, d.cleaned_text "
+        "from jobs j join jd_documents d on d.jd_hash = j.jd_hash "
+        "where j.is_active and (j.status = 'new' or (j.status = 'filtered_out' and j.filter_reason like 'rule:%%')) "
+        "and coalesce(j.features->>'rules_version', '') <> %s", (hard.RULES_VERSION,)).fetchall()
+    if not rows:
+        return
+    taxonomy = rules.load_taxonomy()
+    updates = []
+    for job_id, title, terms, locations, sections, cleaned_text in rows:
+        result = hard.check(rule_text(sections), terms, locations, criteria, title)
+        updates.append({
+            "id": job_id,
+            "reason": f"rule:{result.reason}" if result.reason else None,
+            # 技能只从发给 LLM 的那部分找：公司介绍里的技术栈不算岗位要求
+            "features": Jsonb({"rules_version": hard.RULES_VERSION, "flags": result.flags,
+                               "rule_skills": rules.find(taxonomy.technical, cleaned_text)}),
+        })
+        funnel[f"4_filtered_{result.reason}" if result.reason else "4_kept"] += 1
+        for flag in result.flags:
+            funnel[f"4_flag_{flag}"] += 1
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany(_RULE_UPDATE, updates)
+
+
 # ---------- 整次运行 ----------
 
 def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:
@@ -249,6 +291,7 @@ def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:
         groups, gone = group(postings, load_index(conn))
         by_id = write(conn, groups, gone, criteria, funnel)
         read_jds(conn, by_id, deadline, funnel, errors)
+        apply_rules(conn, criteria, funnel)
     finally:
         conn.execute("update discovery_runs set finished_at = now(), funnel = %s, errors = %s where id = %s",
                      (Jsonb(dict(funnel)), Jsonb(dict(errors)), run_id))
