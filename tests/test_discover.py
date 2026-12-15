@@ -131,3 +131,24 @@ def test_one_bad_jd_does_not_stop_the_run(aconn, world, monkeypatch):
     _, errors = run_as_discover(aconn)
     assert errors["jd_KeyError"] == 3
     assert {r[0] for r in aconn.execute("select status from jobs where is_active and filter_reason is null")} == {"needs_local_fetch"}
+
+
+def test_rules_run_after_jd_and_record_skills(aconn, world, monkeypatch):
+    world["listings"].append(listing(5, title="PhD Research Intern"))
+
+    def jd(url, title, jd_html=None, jd_endpoint=None):
+        body = "Currently pursuing a PhD in Statistics. " if "PhD" in title else "Requirements: Python and SQL. "
+        return JobPage(title, body + LONG, "api")
+    monkeypatch.setattr(discover, "get_jd", jd)
+    funnel, _ = run_as_discover(aconn)
+    got = jobs(aconn)
+    assert got["PhD Research Intern"][:2] == ("filtered_out", "rule:phd_only")
+    assert funnel["4_filtered_phd_only"] == 1 and funnel["4_kept"] >= 1
+    features = aconn.execute("select features from jobs where title = 'Data Intern 1'").fetchone()[0]
+    assert features["rules_version"] == "1" and {"Python", "SQL"} <= set(features["rule_skills"])
+
+
+def test_rules_are_not_rerun_for_the_same_version(aconn, world):
+    run_as_discover(aconn)
+    funnel, _ = run_as_discover(aconn)
+    assert not [k for k in funnel if k.startswith("4_")]      # 第一次已按当前版本查过，不再重查
