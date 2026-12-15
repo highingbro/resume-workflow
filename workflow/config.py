@@ -10,6 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 LOCAL_DIR = BASE_DIR / "local"
 PROMPT_DIR = BASE_DIR / "prompts"
+EXTRACT_PROMPT_PATH = PROMPT_DIR / "extract_jd.md"
 TAXONOMY_PATH = DATA_DIR / "skill_taxonomy.yaml"
 PROFILE_PATH = Path(os.environ.get("PROFILE_PATH") or LOCAL_DIR / "profile.yaml")
 
