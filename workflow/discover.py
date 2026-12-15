@@ -1,8 +1,8 @@
 """每日岗位发现（§6、§8），在 GitHub Actions 上运行，也可以在本机运行。
 
-目前实现漏斗的 0–4 阶段：
-  0. 汇总表和目标公司接口 → 1. 元数据过滤 → 2. 库内去重 → 3. 读 JD 并清洗 → 4. 规则硬过滤
-粗排、LLM 抽取和打分（5–7）在后面的任务里接到 apply_rules 之后。
+目前实现漏斗的 0–4 和 6 阶段：
+  0. 汇总表和目标公司接口 → 1. 元数据过滤 → 2. 库内去重 → 3. 读 JD 并清洗 → 4. 规则硬过滤 → 6. LLM 抽取
+粗排（5）和打分（7）在后面的任务里接上；粗排之前，LLM 抽取按发现时间先后取前 LLM_TOP_K 个。
 
 - 第 0–2 阶段很便宜，每次都完整跑一遍、成批写库；求职条件改了，已有岗位的元数据过滤结果也会更新。
 - 第 3 阶段每个岗位单独提交；接近 TIME_BUDGET_MIN 就不再领取新岗位，正常退出，下次从没处理完的继续。
@@ -27,7 +27,8 @@ from psycopg.types.json import Jsonb
 
 from workflow import config, db, settings
 from workflow.dedupe.match import JobIndex, company_norm, title_norm, url_norm
-from workflow.extract import hard, rules
+from workflow.extract import hard, llm_extract, rules
+from workflow.llm import client, usage
 from workflow.filters import meta_reason
 from workflow.jd.acquire import get_jd
 from workflow.jd.clean import clean_jd, rule_text
@@ -37,6 +38,7 @@ from workflow.sources import ashby, greenhouse, simplify, targets
 from workflow.sources.base import Posting
 
 STOP_MARGIN_SECONDS = 60
+LLM_RESERVE_SECONDS = 180     # 有 key 时给 LLM 抽取留的时间：读 JD 能把预算用满，30 次调用约 3 分钟
 _METADATA_PRIORITY = {"simplify": 0}   # 汇总表的元数据最全（学期、类别、学位），其次是公司接口
 
 
@@ -279,6 +281,74 @@ def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter
         cur.executemany(_RULE_UPDATE, updates)
 
 
+# ---------- 阶段 6：LLM 抽取 ----------
+
+def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline: float,
+                funnel: Counter, errors: Counter, limit: int | None = None) -> None:
+    """给粗排靠前、还没有当前提示词版本和模型抽取结果的 JD 调一次 LLM。
+
+    同一份 JD（jd_hash）只抽一次；额度快用完、key 被拒或免费额度用完（4xx）就停掉这一步，剩下的留到下次。
+    """
+    model = config.LLM_MODEL
+    rows = conn.execute(
+        "select distinct on (j.jd_hash) j.id, j.title, j.jd_hash, d.cleaned_text, j.rough_score, j.first_seen_at "
+        "from jobs j join jd_documents d on d.jd_hash = j.jd_hash "
+        "where j.status = 'new' and j.is_active and j.features->>'rules_version' is not null "
+        "and not exists (select 1 from jd_extractions e where e.jd_hash = j.jd_hash "
+        "                and e.prompt_version = %s and e.model = %s) "
+        "order by j.jd_hash, j.rough_score desc nulls last", (llm_extract.PROMPT_VERSION, model)).fetchall()
+    rows.sort(key=lambda r: (r[4] is None, -(r[4] or 0), r[5]))       # 粗排分高的先，没有分的按发现先后
+    rows = rows[:limit or config.LLM_TOP_K]
+    funnel["6_candidates"] = len(rows)
+    if not rows:
+        return
+    taxonomy = rules.load_taxonomy()
+    prompt = llm_extract.build_prompt(taxonomy)
+    for job_id, title, jd_hash, text, _, _ in rows:
+        if time.monotonic() >= deadline:
+            break
+        try:
+            usage.ensure_budget(conn, model)
+        except usage.QuotaExhausted:
+            funnel["6_stopped_quota"] = 1
+            break
+        try:
+            result = llm_extract.extract_jd(title, text, taxonomy, prompt=prompt)
+        except llm_extract.ExtractionFailed as exc:
+            with conn.transaction():
+                for reply in exc.replies:
+                    usage.record(conn, "extract", reply, model=model, ok=False, job_id=job_id,
+                                 discovery_run_id=discovery_run_id)
+                conn.execute("update jobs set status = 'extraction_failed' where jd_hash = %s and status = 'new'",
+                             (jd_hash,))
+            funnel["6_failed"] += 1
+            continue
+        except client.LLMCallError as exc:
+            with conn.transaction():
+                for reply in getattr(exc, "replies", []):
+                    usage.record(conn, "extract", reply, model=model, ok=False, job_id=job_id,
+                                 discovery_run_id=discovery_run_id)
+                usage.record(conn, "extract", None, model=model, ok=False, job_id=job_id,
+                             discovery_run_id=discovery_run_id)
+            errors[f"llm_http_{exc.status}"] += 1
+            if exc.status is not None and 400 <= exc.status < 500 and exc.status != 429:
+                funnel["6_stopped_rejected"] = 1      # key 错了或额度用完，后面的也会一样
+                break
+            continue
+        req = result.requirements
+        with conn.transaction():
+            for reply in result.replies:
+                usage.record(conn, "extract", reply, model=model, ok=reply is result.replies[-1], job_id=job_id,
+                             discovery_run_id=discovery_run_id)
+            conn.execute(
+                "insert into jd_extractions (jd_hash, prompt_version, model, rule_skills, must_have, nice_to_have, "
+                "direction, evidence) values (%s, %s, %s, %s, %s, %s, %s, %s) on conflict do nothing",
+                (jd_hash, llm_extract.PROMPT_VERSION, model, rules.find(taxonomy.technical, text),
+                 Jsonb(req.must_have), Jsonb(req.nice_to_have), req.direction, Jsonb(result.evidence)))
+        funnel["6_extracted"] += 1
+        funnel["6_tokens"] += sum(r.prompt_tokens + r.completion_tokens for r in result.replies)
+
+
 # ---------- 整次运行 ----------
 
 def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:
@@ -290,8 +360,13 @@ def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:
         postings = collect(conn, funnel, errors)
         groups, gone = group(postings, load_index(conn))
         by_id = write(conn, groups, gone, criteria, funnel)
-        read_jds(conn, by_id, deadline, funnel, errors)
+        has_key = bool(os.environ.get("DASHSCOPE_API_KEY"))
+        read_jds(conn, by_id, deadline - (LLM_RESERVE_SECONDS if has_key else 0), funnel, errors)
         apply_rules(conn, criteria, funnel)
+        if has_key:
+            extract_top(conn, run_id, deadline, funnel, errors)
+        else:
+            funnel["6_skipped_no_key"] = 1
     finally:
         conn.execute("update discovery_runs set finished_at = now(), funnel = %s, errors = %s where id = %s",
                      (Jsonb(dict(funnel)), Jsonb(dict(errors)), run_id))

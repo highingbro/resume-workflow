@@ -60,7 +60,7 @@ def run_as_discover(conn, deadline=None):
         settings.push(conn, CRITERIA)
     conn.execute("set role discover_role")
     try:
-        return discover.run(conn, deadline if deadline is not None else time.monotonic() + 60)
+        return discover.run(conn, deadline if deadline is not None else time.monotonic() + 3600)
     finally:
         conn.execute("reset role")
 
@@ -152,3 +152,62 @@ def test_rules_are_not_rerun_for_the_same_version(aconn, world):
     run_as_discover(aconn)
     funnel, _ = run_as_discover(aconn)
     assert not [k for k in funnel if k.startswith("4_")]      # 第一次已按当前版本查过，不再重查
+
+
+# ---------- 阶段 6：LLM 抽取 ----------
+
+from workflow.extract import llm_extract  # noqa: E402
+from workflow.llm import client  # noqa: E402
+
+
+@pytest.fixture
+def llm(monkeypatch):
+    """假的 LLM：按队列返回；记下被问了哪些职位。"""
+    state = {"answers": [], "asked": []}
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
+    monkeypatch.setattr(discover.config, "LLM_MODEL", "fake-model")
+
+    def chat(system, user, **kwargs):
+        state["asked"].append(user.splitlines()[0])
+        answer = state["answers"].pop(0) if state["answers"] else client.LLMReply(
+            '{"direction": "Data Engineering", "must_have": [["Python"], ["SQL"]], "nice_to_have": []}',
+            "fake-model-2026", 1500, 80, 10)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(client, "chat", chat)
+    return state
+
+
+def test_extraction_is_stored_and_counted(aconn, world, llm):
+    funnel, _ = run_as_discover(aconn)
+    row = aconn.execute("select must_have, direction, evidence ? 'SQL' from jd_extractions").fetchone()
+    assert row == ([["Python"], ["SQL"]], "Data Engineering", True)
+    # 用量按请求时的模型名记，接口返回的名字不同也不影响额度计算
+    assert aconn.execute("select model, sum(prompt_tokens + completion_tokens) from llm_usage group by 1").fetchall() \
+        == [("fake-model", 1580)]
+    assert funnel["6_extracted"] == 1 and funnel["6_tokens"] == 1580
+    funnel, _ = run_as_discover(aconn)
+    assert funnel["6_candidates"] == 0                      # 同一份 JD 不再抽取
+
+
+def test_bad_replies_mark_extraction_failed(aconn, world, llm):
+    llm["answers"] = [client.LLMReply("sorry", "m", 10, 5, 1), client.LLMReply("still no", "m", 10, 5, 1)]
+    funnel, _ = run_as_discover(aconn)
+    assert jobs(aconn)["Data Intern 1"][0] == "extraction_failed"
+    assert aconn.execute("select count(*), bool_or(ok) from llm_usage").fetchone() == (2, False)
+
+
+def test_rejected_key_stops_the_llm_step(aconn, world, llm):
+    world["listings"].append(listing(6, title="Data Intern 6"))
+    llm["answers"] = [client.LLMCallError("HTTP 403 free tier exhausted", 403)]
+    funnel, errors = run_as_discover(aconn)
+    assert funnel["6_stopped_rejected"] == 1 and errors["llm_http_403"] == 1
+    assert len(llm["asked"]) == 1                            # 第二份 JD 没再请求
+
+
+def test_quota_guard_stops_before_calling(aconn, world, llm):
+    aconn.execute("insert into llm_usage (step, model, prompt_tokens, completion_tokens, ok) "
+                  "values ('extract', 'fake-model', 96000, 0, true)")
+    funnel, _ = run_as_discover(aconn)
+    assert funnel["6_stopped_quota"] == 1 and llm["asked"] == []

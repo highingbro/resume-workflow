@@ -21,6 +21,9 @@ LLM_TOKEN_CAP = 100_000        # 每个模型的免费额度上限，用量按�
 LLM_TOKEN_MARGIN = 5_000       # 剩余不足这么多就不再发起新调用，单次调用的用量事先不知道
 LLM_TIMEOUT = 120
 MAX_RETRIES = 1                # 网络请求、LLM 调用、Pydantic 校验失败，一律最多重试 1 次
+LLM_MAX_TOKENS = 800           # 单次回复上限；抽取结果是一小段 JSON，防止模型跑题时白花额度
+LLM_JSON_MODE = False          # response_format=json_object；百炼对当前模型是否支持待实测，确认前不开
+LLM_TOP_K = 30                 # 每次运行最多抽取这么多份 JD（按粗排分从高到低）；10 万 token 约够 35–40 份
 
 # ---------- Embedding（本机计算，不用百炼）----------
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
