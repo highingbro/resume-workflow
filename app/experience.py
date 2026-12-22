@@ -1,4 +1,4 @@
-"""经历库页：事实卡片的增删改。保存后重算这张卡片的向量和全部岗位的粗排分。"""
+"""经历库页：事实卡片的增删改。保存后重算这张卡片的向量和全部岗位的分数。"""
 
 from collections import Counter
 
@@ -9,7 +9,7 @@ import common
 from workflow.extract.rules import load_taxonomy
 from workflow.rag import cards
 from workflow.rag.cards import KINDS, Card
-from workflow.rank import rough
+from workflow.rank import final, rough
 
 KIND_NAMES = {"work": "实习", "project": "项目", "course": "课程", "research": "科研", "skills": "技能栏"}
 
@@ -26,6 +26,7 @@ names = list(load_taxonomy().technical)
 
 def apply(message: str) -> None:
     rough.score(conn, Counter())
+    final.score(conn, Counter())
     st.session_state["done"] = message
     st.rerun()
 

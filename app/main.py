@@ -15,6 +15,9 @@ import common  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 st.set_page_config(page_title="实习申请", layout="wide")
-page = st.navigation([st.Page("experience.py", title="经历库")])
+page = st.navigation([st.Page("ranking.py", title="今日排名", default=True),
+                      st.Page("manual.py", title="手动投递清单"),
+                      st.Page("experience.py", title="经历库")])
+common.auto_fetch()
 common.sidebar(common.connection())
 page.run()
