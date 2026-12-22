@@ -49,6 +49,13 @@ def test_good_reply_with_evidence(monkeypatch, taxonomy):
     assert len(result.replies) == 1
 
 
+def test_evidence_prefers_the_requirements_section(monkeypatch, taxonomy):
+    jd = "The Role\nYou could get practical experience with Python and Java.\nKey Requirements\n- A degree with Python or Java experience, and SQL."
+    scripted(monkeypatch, reply(good()))
+    result = llm_extract.extract_jd("Backend Intern", jd, taxonomy)
+    assert result.evidence["Python"].startswith("- A degree with")
+
+
 def test_bad_reply_is_retried_once_then_fails(monkeypatch, taxonomy):
     scripted(monkeypatch, reply("sorry"), reply('{"direction": "llm_application", "must_have": [], "nice_to_have": []}'))
     with pytest.raises(llm_extract.ExtractionFailed) as caught:

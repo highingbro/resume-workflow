@@ -67,6 +67,9 @@ _DROP = re.compile(
     r"about us|about the company|who we are|our company|our mission|benefits|perks|compensation|"
     r"pay range|salary|pay transparency|equal (?:employment )?opportunity|\beeo?\b|accommodation|privacy|"
     r"e-?verify|disclaimer|how to apply|application process|life at|why join|why work", re.I)
+# 「保留」类里写任职要求的那些标题
+NEEDS = re.compile(r"qualif|requirement|skills|minimum|preferred|basic|nice.to.have|you have|you bring|"
+                   r"you(?:'|’)?ll (?:need|bring)|looking for|who you are|about you|experience", re.I)
 _MIN_KEPT_CHARS = 300   # 保留下来的段落太短，多半是标题认错了，改用全文
 
 

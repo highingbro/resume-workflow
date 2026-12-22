@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from workflow import config
 from workflow.extract.rules import Taxonomy, _pattern, find
+from workflow.jd.clean import NEEDS, split_sections
 from workflow.llm import client
 
 
@@ -112,9 +113,10 @@ def _sentences(text: str) -> list[str]:
 
 
 def evidence(requirements: Requirements, text: str, taxonomy: Taxonomy) -> dict[str, str]:
-    """每个技能所在的第一句 JD 原文，用于匹配理由（§8）。"""
+    """每个技能所在的 JD 原句，用于匹配理由（§8）。先找要求段落：职责里提到的语言不一定是要求。"""
     found: dict[str, str] = {}
-    sentences = _sentences(text)
+    needs = [f"{heading}\n{body}" for heading, kind, body in split_sections(text) if kind == "keep" and NEEDS.search(heading)]
+    sentences = _sentences("\n".join(needs)) + _sentences(text)
     for group in requirements.must_have + requirements.nice_to_have:
         for name in group:
             pattern = taxonomy.technical.get(name) or _pattern(name, None)
