@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -26,7 +25,7 @@ from playwright.async_api import Page, async_playwright
 from workflow import config
 from workflow.dedupe.normalize import role_core, words
 from workflow.jd.acquire import check_api_page, says_gone
-from workflow.jd.clean import split_sections
+from workflow.jd.clean import NEEDS, split_sections
 from workflow.jd.fetch import MIN_CHARS, JobBlocked, JobPage, JobPageError, clean_job_url, read_page, tidy
 
 GOTO_TIMEOUT_MS = 45_000
@@ -68,17 +67,13 @@ async def _settle(page: Page, title: str) -> None:
         await asyncio.sleep(0.25)
 
 
-_NEEDS = re.compile(r"qualif|requirement|skills|minimum|preferred|basic|nice.to.have|you have|you bring|"
-                    r"you(?:'|’)?ll (?:need|bring)|looking for|who you are|about you|experience", re.I)
-
-
 def complete_text(text: str, page_text: str, title: str) -> str:
     """结构化数据里没有「任职要求」一类的段落、页面上却有，就改用页面正文（从第一次出现职位名的那行起）。
 
     已经有要求段落的不换：页面正文里还有申请表单和其他岗位，会带进无关内容。
     """
     def has_needs(value: str) -> bool:
-        return any(kind == "keep" and _NEEDS.search(heading) and len(body) >= 40
+        return any(kind == "keep" and NEEDS.search(heading) and len(body) >= 40
                    for heading, kind, body in split_sections(value))
     if has_needs(text) or not has_needs(page_text):
         return text
