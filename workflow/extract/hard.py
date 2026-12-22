@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from workflow.filters import is_remote, region
 from workflow.settings import JobCriteria
 
-RULES_VERSION = "1"     # 规则改了就加 1，已检查过的岗位会按新规则重查
+RULES_VERSION = "2"     # 规则改了就加 1，已检查过的岗位会按新规则重查
 
 
 def check_version(criteria: JobCriteria) -> str:
@@ -78,6 +78,7 @@ _WINDOW_PATTERNS = [
     (re.compile(rf"{_GRAD}\s*(?:(?:in|of)\b|:)?\s*{_SLOT}(?:{_OR}{_SLOT})?", re.I), "in"),
     (re.compile(r"\bclass\s+of\s+(20\d\d)", re.I), "in"),
 ]
+_ONE_MONTH_SLACK = 2
 _GRAD_MENTION = re.compile(r"(?:expected|anticipated)\s+graduation|graduation\s+date|\bgraduating\b|\bclass of\b", re.I)
 _PAY = re.compile(r"\$|\bpay\b|salary|compensation|hourly|per hour", re.I)
 
@@ -111,7 +112,10 @@ def graduation_windows(text: str) -> tuple[list[tuple[int | None, int | None]], 
                 elif kind == "after":
                     windows.append((first[0], None))
                 else:   # 「Spring 2028 or Fall 2027」：先写晚的也一样
-                    windows.append((min(first[0], (second or first)[0]), max(first[1], (second or first)[1])))
+                    lo, hi = min(first[0], (second or first)[0]), max(first[1], (second or first)[1])
+                    # 只写一个月份的（graduation date: May 2028）指的是那一届，3 月毕业的也算
+                    slack = _ONE_MONTH_SLACK if lo == hi else 0
+                    windows.append((lo - slack, hi + slack))
     return windows, mentioned
 
 
