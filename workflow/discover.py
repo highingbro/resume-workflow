@@ -254,13 +254,14 @@ where id = %(id)s
 def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter) -> None:
     """对有 JD、还没按当前规则版本检查过的岗位跑硬条件，并用词表找出 JD 里的技能。
 
-    上一版规则过滤掉的岗位也重查：规则改宽了，它们会回到 new。
+    上一版规则过滤掉的岗位也重查：规则或求职条件改宽了，它们会回到 new。
     """
+    version = hard.check_version(criteria)
     rows = conn.execute(
         "select j.id, j.title, j.terms, j.locations, d.sections, d.cleaned_text "
         "from jobs j join jd_documents d on d.jd_hash = j.jd_hash "
         "where j.is_active and (j.status = 'new' or (j.status = 'filtered_out' and j.filter_reason like 'rule:%%')) "
-        "and coalesce(j.features->>'rules_version', '') <> %s", (hard.RULES_VERSION,)).fetchall()
+        "and coalesce(j.features->>'rules_version', '') <> %s", (version,)).fetchall()
     if not rows:
         return
     taxonomy = rules.load_taxonomy()
@@ -271,7 +272,7 @@ def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter
             "id": job_id,
             "reason": f"rule:{result.reason}" if result.reason else None,
             # 技能只从发给 LLM 的那部分找：公司介绍里的技术栈不算岗位要求
-            "features": Jsonb({"rules_version": hard.RULES_VERSION, "flags": result.flags,
+            "features": Jsonb({"rules_version": version, "flags": result.flags,
                                "rule_skills": rules.find(taxonomy.technical, cleaned_text)}),
         })
         funnel[f"4_filtered_{result.reason}" if result.reason else "4_kept"] += 1

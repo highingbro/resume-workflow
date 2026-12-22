@@ -12,11 +12,29 @@ LOCAL_DIR = BASE_DIR / "local"
 PROMPT_DIR = BASE_DIR / "prompts"
 EXTRACT_PROMPT_PATH = PROMPT_DIR / "extract_jd.md"
 TAXONOMY_PATH = DATA_DIR / "skill_taxonomy.yaml"
-PROFILE_PATH = Path(os.environ.get("PROFILE_PATH") or LOCAL_DIR / "profile.yaml")
+
+
+def _read_setting(name: str, default: str) -> str:
+    """环境变量优先，其次 .env，都没有或是空的就用默认值。
+
+    config 在各入口调用 load_dotenv 之前就被导入，所以这里要自己读 .env。只取要的这一项，不写进 os.environ：
+    否则跑测试时也会带上真实的 key 和连接串。
+    """
+    value = os.environ.get(name)
+    if not value:
+        try:
+            from dotenv import dotenv_values      # 本机才有；Actions 上只用环境变量
+            value = dotenv_values(BASE_DIR / ".env").get(name)
+        except ImportError:
+            pass
+    return value or default
+
+
+PROFILE_PATH = BASE_DIR / _read_setting("PROFILE_PATH", "local/profile.yaml")
 
 # ---------- LLM（阿里云百炼，只用免费额度）----------
-LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-LLM_MODEL = os.environ.get("LLM_MODEL", "deepseek-v4.1-flash")  # 换模型由用户手动改
+LLM_BASE_URL = _read_setting("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+LLM_MODEL = _read_setting("LLM_MODEL", "deepseek-v4.1-flash")  # 换模型由用户手动改
 LLM_TOKEN_CAP = 100_000        # 每个模型的免费额度上限，用量按模型分开记在 llm_usage 表
 LLM_TOKEN_MARGIN = 5_000       # 剩余不足这么多就不再发起新调用，单次调用的用量事先不知道
 LLM_TIMEOUT = 120
