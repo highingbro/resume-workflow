@@ -47,3 +47,20 @@ def no_real_waiting(monkeypatch):
     monkeypatch.setattr(net, "_last_request", {})
     monkeypatch.setattr(net.time, "sleep", waits.append)
     return waits
+
+
+@pytest.fixture
+def one_card(migrated_db, monkeypatch):
+    """经历库里放一张卡片，向量用假的（不加载模型）。粗排和 LLM 抽取要有卡片才会运行。"""
+    import numpy as np
+
+    from workflow import config
+    from workflow.rag import embed
+
+    monkeypatch.setattr(embed, "embed", lambda texts: np.full((len(texts), config.EMBED_DIM), config.EMBED_DIM ** -0.5))
+    with psycopg.connect(migrated_db, autocommit=True) as c:
+        c.execute("insert into experience_items (id, kind, title, statement, skills, embedding, content_hash) "
+                  "values ('F01', 'project', 'Pipeline', 'Built it.', '{Python,SQL}', %s, 'x')",
+                  (embed.to_pg(embed.embed(["x"])[0]),))
+        yield
+        c.execute("truncate experience_items cascade")

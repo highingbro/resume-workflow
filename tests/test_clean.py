@@ -54,3 +54,9 @@ def test_short_keep_sections_fall_back_to_full_text():
 def test_list_items_are_not_headings():
     kinds = [k for h, k, _ in split_sections("Requirements\n- Experience with Python\n- Benefits of testing")]
     assert kinds == ["keep"]
+
+
+def test_role_text_after_a_dropped_heading_is_recovered():
+    """认不出的标题会并进前一段：岗位介绍跟在 Salary Range 后面时不能整段丢掉。"""
+    text = f"Job Category\nData\nSalary Range\n$28\nWhat Is the Opportunity?\n{FILLER}\n{FILLER}\nPython and SQL."
+    assert "Python and SQL" in clean_jd(text, 8000).text

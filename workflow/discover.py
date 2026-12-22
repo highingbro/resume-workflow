@@ -1,8 +1,8 @@
 """每日岗位发现（§6、§8），在 GitHub Actions 上运行，也可以在本机运行。
 
-目前实现漏斗的 0–4 和 6 阶段：
-  0. 汇总表和目标公司接口 → 1. 元数据过滤 → 2. 库内去重 → 3. 读 JD 并清洗 → 4. 规则硬过滤 → 6. LLM 抽取
-粗排（5）和打分（7）在后面的任务里接上；粗排之前，LLM 抽取按发现时间先后取前 LLM_TOP_K 个。
+目前实现漏斗的 0–6 阶段：
+  0. 汇总表和目标公司接口 → 1. 元数据过滤 → 2. 库内去重 → 3. 读 JD 并清洗 → 4. 规则硬过滤 → 5. 粗排 → 6. LLM 抽取
+最终打分（7）在后面的任务里接上。
 
 - 第 0–2 阶段很便宜，每次都完整跑一遍、成批写库；求职条件改了，已有岗位的元数据过滤结果也会更新。
 - 第 3 阶段每个岗位单独提交；接近 TIME_BUDGET_MIN 就不再领取新岗位，正常退出，下次从没处理完的继续。
@@ -33,12 +33,14 @@ from workflow.filters import meta_reason
 from workflow.jd.acquire import get_jd
 from workflow.jd.clean import clean_jd, rule_text
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
+from workflow.rank import rough
 from workflow.settings import JobCriteria
 from workflow.sources import ashby, greenhouse, simplify, targets
 from workflow.sources.base import Posting
 
 STOP_MARGIN_SECONDS = 60
 LLM_RESERVE_SECONDS = 180     # 有 key 时给 LLM 抽取留的时间：读 JD 能把预算用满，30 次调用约 3 分钟
+EMBED_RESERVE_SECONDS = 300   # 给算向量留的时间：本机每份 JD 约 0.16 秒，算不完的下次接着算
 _METADATA_PRIORITY = {"simplify": 0}   # 汇总表的元数据最全（学期、类别、学位），其次是公司接口
 
 
@@ -297,26 +299,28 @@ def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter
 
 def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline: float,
                 funnel: Counter, errors: Counter, limit: int | None = None) -> None:
-    """给粗排靠前、还没有当前提示词版本和模型抽取结果的 JD 调一次 LLM。
+    """保证粗排前 LLM_TOP_K 名、还没处理过的岗位都有抽取结果，缺的才调 LLM。
 
+    只看前几名，不往下抽：没有新岗位进前几名，重复运行就不花额度。换了模型也不重抽已有结果的 JD。
     同一份 JD（jd_hash）只抽一次；额度快用完、key 被拒或免费额度用完（4xx）就停掉这一步，剩下的留到下次。
     """
     model = config.LLM_MODEL
     rows = conn.execute(
-        "select distinct on (j.jd_hash) j.id, j.title, j.jd_hash, d.cleaned_text, j.rough_score, j.first_seen_at "
-        "from jobs j join jd_documents d on d.jd_hash = j.jd_hash "
-        "where j.status = 'new' and j.is_active and j.features->>'rules_version' is not null "
-        "and not exists (select 1 from jd_extractions e where e.jd_hash = j.jd_hash "
-        "                and e.prompt_version = %s and e.model = %s) "
-        "order by j.jd_hash, j.rough_score desc nulls last", (llm_extract.PROMPT_VERSION, model)).fetchall()
-    rows.sort(key=lambda r: (r[4] is None, -(r[4] or 0), r[5]))       # 粗排分高的先，没有分的按发现先后
-    rows = rows[:limit or config.LLM_TOP_K]
+        "with ranked as ("                                               # 同一份 JD 挂在几个岗位上，只占一个名额
+        "  select distinct on (jd_hash) id, title, jd_hash, rough_score, first_seen_at from jobs "
+        "  where status in ('new', 'scored') and is_active and user_status = 'none' and rough_score is not null "
+        "  order by jd_hash, rough_score desc, id), "
+        "top as (select * from ranked order by rough_score desc, first_seen_at, id limit %s) "
+        "select t.id, t.title, t.jd_hash, d.cleaned_text from top t join jd_documents d on d.jd_hash = t.jd_hash "
+        "where not exists (select 1 from jd_extractions e where e.jd_hash = t.jd_hash and e.prompt_version = %s) "
+        "order by t.rough_score desc, t.first_seen_at, t.id",
+        (limit or config.LLM_TOP_K, llm_extract.PROMPT_VERSION)).fetchall()
     funnel["6_candidates"] = len(rows)
     if not rows:
         return
     taxonomy = rules.load_taxonomy()
     prompt = llm_extract.build_prompt(taxonomy)
-    for job_id, title, jd_hash, text, _, _ in rows:
+    for job_id, title, jd_hash, text in rows:
         if time.monotonic() >= deadline:
             break
         try:
@@ -363,6 +367,22 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
 
 # ---------- 整次运行 ----------
 
+def rank_and_extract(conn: psycopg.Connection, run_id: int | None, deadline: float,
+                     funnel: Counter, errors: Counter) -> None:
+    """第 5、6 阶段。本机补抓 JD 之后也走这里。"""
+    has_key = bool(os.environ.get("DASHSCOPE_API_KEY"))
+    try:
+        rough.embed_new(conn, deadline - (LLM_RESERVE_SECONDS if has_key else 0), funnel)
+    except Exception as exc:  # noqa: BLE001  模型下载失败等：没有向量也能只按技能覆盖排
+        errors[f"embed_{type(exc).__name__}"] += 1
+    if not rough.score(conn, funnel):
+        return
+    if has_key:
+        extract_top(conn, run_id, deadline, funnel, errors)
+    else:
+        funnel["6_skipped_no_key"] = 1
+
+
 def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:
     funnel: Counter = Counter()
     errors: Counter = Counter()
@@ -372,13 +392,9 @@ def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:
         postings = collect(conn, funnel, errors)
         groups, gone = group(postings, load_index(conn))
         by_id = write(conn, groups, gone, criteria, funnel)
-        has_key = bool(os.environ.get("DASHSCOPE_API_KEY"))
-        read_jds(conn, by_id, deadline - (LLM_RESERVE_SECONDS if has_key else 0), funnel, errors)
+        read_jds(conn, by_id, deadline - EMBED_RESERVE_SECONDS - LLM_RESERVE_SECONDS, funnel, errors)
         apply_rules(conn, criteria, funnel)
-        if has_key:
-            extract_top(conn, run_id, deadline, funnel, errors)
-        else:
-            funnel["6_skipped_no_key"] = 1
+        rank_and_extract(conn, run_id, deadline, funnel, errors)
     finally:
         conn.execute("update discovery_runs set finished_at = now(), funnel = %s, errors = %s where id = %s",
                      (Jsonb(dict(funnel)), Jsonb(dict(errors)), run_id))

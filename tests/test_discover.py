@@ -41,6 +41,7 @@ def world(monkeypatch):
                           jd_endpoint="https://boards-api.greenhouse.io/v1/boards/acme/jobs/1001")],
         "jd_calls": [],
     }
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     monkeypatch.setattr(simplify, "download", lambda: (list(state["listings"]), 0))
     monkeypatch.setattr(greenhouse, "postings", lambda token, company: list(state["board"]))
     monkeypatch.setattr(ashby, "postings", lambda token, company: [])
@@ -171,7 +172,7 @@ from workflow.llm import client  # noqa: E402
 
 
 @pytest.fixture
-def llm(monkeypatch):
+def llm(monkeypatch, one_card):
     """假的 LLM：按队列返回；记下被问了哪些职位。"""
     state = {"answers": [], "asked": []}
     monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
@@ -221,3 +222,36 @@ def test_quota_guard_stops_before_calling(aconn, world, llm):
                   "values ('extract', 'fake-model', 96000, 0, true)")
     funnel, _ = run_as_discover(aconn)
     assert funnel["6_stopped_quota"] == 1 and llm["asked"] == []
+
+
+def test_only_the_top_ranked_jobs_are_extracted(aconn, world, llm, monkeypatch):
+    """反复运行只看前几名，不往下抽；用户处理掉一个，后面的才补上来。"""
+    world["listings"].append(listing(6, title="Data Intern 6"))
+    monkeypatch.setattr(discover, "get_jd", lambda url, title, jd_html=None, jd_endpoint=None: JobPage(
+        title, f"{title}\nRequirements\n{'Python and SQL' if title.endswith('1') else 'Python, Rust and Kotlin'}. {LONG}", "api"))
+    monkeypatch.setattr(discover.config, "LLM_TOP_K", 1)
+    run_as_discover(aconn)
+    run_as_discover(aconn)
+    assert llm["asked"] == ["Job title: Data Intern 1"]
+    monkeypatch.setattr(discover.config, "LLM_MODEL", "another-model")
+    run_as_discover(aconn)
+    assert len(llm["asked"]) == 1                            # 换模型不重抽
+    aconn.execute("update jobs set user_status = 'skip' where title = 'Data Intern 1'")
+    run_as_discover(aconn)
+    assert len(llm["asked"]) == 2
+
+
+def test_without_cards_nothing_is_ranked_or_extracted(aconn, world, monkeypatch):
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
+    monkeypatch.setattr(client, "chat", lambda *a, **k: pytest.fail("不该调用 LLM"))
+    monkeypatch.setattr(discover.rough.embed, "embed", lambda texts: pytest.importorskip("numpy").ones((len(texts), 384)))
+    funnel, _ = run_as_discover(aconn)
+    assert funnel["5_skipped_no_cards"] == 1
+
+
+def test_ranking_still_works_when_the_model_cannot_load(aconn, world, llm, monkeypatch):
+    def broken(texts):
+        raise OSError("download failed")
+    monkeypatch.setattr(discover.rough.embed, "embed", broken)
+    funnel, errors = run_as_discover(aconn)
+    assert errors["embed_OSError"] == 1 and funnel["6_extracted"] == 1

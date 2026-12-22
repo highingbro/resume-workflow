@@ -41,7 +41,7 @@ LLM_TIMEOUT = 120
 MAX_RETRIES = 1                # 网络请求、LLM 调用、Pydantic 校验失败，一律最多重试 1 次
 LLM_THINKING = False           # 百炼的 enable_thinking。DeepSeek-V4 系列默认开，看不见的思考也计入额度，抽取用不着
 LLM_JSON_MODE = False          # response_format=json_object；实测 deepseek-v4.1-flash 支持；不开也没出过格式错，换到不支持的模型会整步停掉，所以不开
-LLM_TOP_K = 30                 # 每次运行最多抽取这么多份 JD（按粗排分从高到低）；10 万 token 约够 35–40 份
+LLM_TOP_K = 30                 # 只给粗排前这么多名的 JD 做抽取；每份约 1,800 token，10 万 token 约够 50 份
 
 # ---------- Embedding（本机计算，不用百炼）----------
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
