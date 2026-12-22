@@ -66,3 +66,11 @@ def test_missing_key_fails_before_any_request(monkeypatch):
     monkeypatch.setattr(requests, "post", lambda *a, **k: pytest.fail("没有 key 不该发请求"))
     with pytest.raises(client.LLMCallError):
         client.chat_completion("s", "u")
+
+
+def test_thinking_is_off_and_replies_are_not_capped(monkeypatch):
+    bodies = []
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
+    monkeypatch.setattr(requests, "post", lambda *a, **k: bodies.append(k["json"]) or OK)
+    client.chat("s", "u")
+    assert bodies[0]["enable_thinking"] is False and "max_tokens" not in bodies[0]
