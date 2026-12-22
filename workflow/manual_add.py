@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from collections import Counter
 from urllib.parse import urlsplit
@@ -81,7 +80,7 @@ def _rank(conn: psycopg.Connection, job_id: int) -> str:
     rough.embed_new(conn, deadline, funnel)
     if not rough.score(conn, funnel):
         return "已添加，但经历库是空的，还不能打分"
-    if os.environ.get("DASHSCOPE_API_KEY"):
+    if discover.can_extract():
         discover.extract(conn, [job_id], None, deadline, funnel, errors)
     final.score(conn, funnel)
     score = conn.execute("select score from jobs where id = %s and status = 'scored'", (job_id,)).fetchone()

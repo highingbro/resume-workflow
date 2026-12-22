@@ -1,0 +1,40 @@
+# 每天的岗位发现（§13）。公开仓库的日志所有人可见，程序只打印数量和错误类型。
+name: discover
+
+on:
+  schedule:
+    - cron: "37 14 * * *"        # UTC，即美西早上 6:37（夏令时 7:37）；避开整点，整点排队的任务最多
+  workflow_dispatch: {}          # 第一次全量和漏跑时手动触发
+
+concurrency:
+  group: discover
+  cancel-in-progress: false      # 上一次没跑完就排队，不打断正在写库的
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45          # 程序到 TIME_BUDGET_MIN（35 分钟）会自己停，剩下的下次接着跑
+    steps:
+      # 这个任务带着数据库连接串运行，所以 action 固定到提交号：标签可以被改指到别的代码
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1        # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0    # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-cloud.lock
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9           # v6.1.0
+        with:
+          path: .cache/fastembed
+          key: fastembed-${{ hashFiles('workflow/rag/embed.py') }}             # 模型和文件哈希都写在这个文件里
+      - run: pip install --require-hashes -r requirements-cloud.lock
+      - run: python -m workflow.discover
+        env:
+          DATABASE_URL: ${{ secrets.DISCOVER_DATABASE_URL }}                   # discover_role，只能碰岗位相关的表
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}                                     # 没设就不调 LLM
+          PYTHONUNBUFFERED: "1"

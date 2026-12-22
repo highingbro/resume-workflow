@@ -3,6 +3,7 @@
 import time
 from collections import Counter
 
+import numpy as np
 import pytest
 
 from workflow import discover, settings
@@ -43,6 +44,7 @@ def world(monkeypatch):
     }
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     monkeypatch.setattr(simplify, "download", lambda: (list(state["listings"]), 0))
+    monkeypatch.setattr(discover.rough.embed, "embed", lambda texts: np.ones((len(texts), 384)) / 384 ** 0.5)   # 不下载模型
     monkeypatch.setattr(greenhouse, "postings", lambda token, company: list(state["board"]))
     monkeypatch.setattr(ashby, "postings", lambda token, company: [])
 
@@ -224,6 +226,12 @@ def test_quota_guard_stops_before_calling(aconn, world, llm):
     assert funnel["6_stopped_quota"] == 1 and llm["asked"] == []
 
 
+def test_no_model_configured_means_no_llm_calls(aconn, world, llm, monkeypatch):
+    monkeypatch.setattr(discover.config, "LLM_MODEL", "")
+    funnel, _ = run_as_discover(aconn)
+    assert funnel["6_skipped_no_key_or_model"] == 1 and llm["asked"] == []
+
+
 def test_only_the_top_ranked_jobs_are_extracted(aconn, world, llm, monkeypatch):
     """反复运行只看前几名，不往下抽；用户处理掉一个，后面的才补上来。"""
     world["listings"].append(listing(6, title="Data Intern 6"))
@@ -244,7 +252,7 @@ def test_only_the_top_ranked_jobs_are_extracted(aconn, world, llm, monkeypatch):
 def test_without_cards_nothing_is_ranked_or_extracted(aconn, world, monkeypatch):
     monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
     monkeypatch.setattr(client, "chat", lambda *a, **k: pytest.fail("不该调用 LLM"))
-    monkeypatch.setattr(discover.rough.embed, "embed", lambda texts: pytest.importorskip("numpy").ones((len(texts), 384)))
+    monkeypatch.setattr(discover.rough.embed, "embed", lambda texts: np.ones((len(texts), 384)))
     funnel, _ = run_as_discover(aconn)
     assert funnel["5_skipped_no_cards"] == 1
 
