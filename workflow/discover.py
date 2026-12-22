@@ -32,7 +32,7 @@ from workflow.llm import client, usage
 from workflow.filters import meta_reason
 from workflow.jd.acquire import get_jd
 from workflow.jd.clean import clean_jd, rule_text
-from workflow.jd.fetch import JobGone, JobPageError
+from workflow.jd.fetch import JobGone, JobPage, JobPageError
 from workflow.settings import JobCriteria
 from workflow.sources import ashby, greenhouse, simplify, targets
 from workflow.sources.base import Posting
@@ -204,6 +204,24 @@ def write(conn: psycopg.Connection, groups: dict[int, Group], gone: set[int], cr
 
 # ---------- 阶段 3：读 JD 并清洗 ----------
 
+def mark_gone(conn: psycopg.Connection, job_id: int) -> None:
+    """汇总表常比招聘系统更新得慢；记下原因，之后汇总表还显示在招也不再改回在线。"""
+    conn.execute("update jobs set is_active = false, status = 'filtered_out', filter_reason = 'jd:gone' "
+                 "where id = %s", (job_id,))
+
+
+def save_jd(conn: psycopg.Connection, job_id: int, page: JobPage) -> None:
+    cleaned = clean_jd(page.text, config.MAX_JD_CHARS)
+    with conn.transaction():
+        conn.execute("insert into jd_documents (jd_hash, cleaned_text, sections, fetch_method) "
+                     "values (%s, %s, %s, %s) on conflict do nothing",
+                     (cleaned.jd_hash, cleaned.text, Jsonb(cleaned.sections), page.method))
+        # 换了 JD，之前的规则结论作废
+        conn.execute("update jobs set jd_hash = %s, status = 'new', "
+                     "features = coalesce(features, '{}'::jsonb) - 'rules_version' - 'local_fetch' where id = %s",
+                     (cleaned.jd_hash, job_id))
+
+
 def read_jds(conn: psycopg.Connection, by_id: dict[int, Group], deadline: float,
              funnel: Counter, errors: Counter) -> None:
     rows = conn.execute("select id, url, title, platform from jobs "
@@ -218,9 +236,7 @@ def read_jds(conn: psycopg.Connection, by_id: dict[int, Group], deadline: float,
         try:
             page = get_jd(url, title, source.jd_html if source else None, source.jd_endpoint if source else None)
         except JobGone:
-            # 汇总表常比招聘系统更新得慢；记下原因，之后汇总表还显示在招也不再改回在线
-            conn.execute("update jobs set is_active = false, status = 'filtered_out', filter_reason = 'jd:gone' "
-                         "where id = %s", (job_id,))
+            mark_gone(conn, job_id)
             funnel[f"3_gone_{platform}"] += 1
             continue
         except JobPageError:
@@ -231,12 +247,7 @@ def read_jds(conn: psycopg.Connection, by_id: dict[int, Group], deadline: float,
             conn.execute("update jobs set status = 'needs_local_fetch' where id = %s", (job_id,))
             errors[f"jd_{type(exc).__name__}"] += 1
             continue
-        cleaned = clean_jd(page.text, config.MAX_JD_CHARS)
-        with conn.transaction():
-            conn.execute("insert into jd_documents (jd_hash, cleaned_text, sections, fetch_method) "
-                         "values (%s, %s, %s, %s) on conflict do nothing",
-                         (cleaned.jd_hash, cleaned.text, Jsonb(cleaned.sections), page.method))
-            conn.execute("update jobs set jd_hash = %s where id = %s", (cleaned.jd_hash, job_id))
+        save_jd(conn, job_id, page)
         funnel[f"3_fetched_{platform}"] += 1
 
 

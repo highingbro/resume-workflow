@@ -13,6 +13,8 @@ tracker 的 check 会比对职位名，那是为了防止用浏览器抓网页�
 
 from __future__ import annotations
 
+import re
+
 import requests
 
 from workflow import net
@@ -35,9 +37,17 @@ def from_endpoint(endpoint: str) -> JobPage:
         raise JobPageError(f"接口没有返回职位（{type(exc).__name__}）") from exc
 
 
+# 「一直招到招满为止」说的是还在招；_GONE 会把里面的 position is filled 当成已关闭
+_UNTIL_FILLED = re.compile(r"\b(?:until|once|when|after|if)\b[^.\n]{0,80}\b(?:filled|closed|removed)\b", re.I)
+
+
+def says_gone(text: str) -> bool:
+    return bool(fetch._GONE.search(_UNTIL_FILLED.sub(" ", text)))
+
+
 def check_api_page(page: JobPage) -> JobPage:
     """fetch.check 去掉职位名比对。"""
-    if len(page.text) < fetch.MIN_CHARS * 3 and fetch._GONE.search(page.text):
+    if len(page.text) < fetch.MIN_CHARS * 3 and says_gone(page.text):
         raise JobGone("职位已下线")
     if len(page.text) < fetch.MIN_CHARS:
         raise JobPageError("正文太短")

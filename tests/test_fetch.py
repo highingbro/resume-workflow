@@ -154,3 +154,12 @@ def test_tidy_removes_zero_width_characters():
 def test_html_to_text_collapses_non_breaking_spaces():
     from workflow.jd.clean import html_to_text
     assert html_to_text("<p>Python  and SQL</p>") == "Python and SQL"
+
+
+def test_posting_text_joins_fields_kept_outside_description():
+    text = job_pages.posting_text({"description": f"<p>{LONG}</p>", "responsibilities": "Train ranking models",
+                                   "qualifications": ["Pursuing a Master's degree", "Python"],
+                                   "skills": LONG.strip()[:30], "educationRequirements": {"@type": "Thing"}})
+    assert "Responsibilities\nTrain ranking models" in text
+    assert "Qualifications\nPursuing a Master's degree\nPython" in text
+    assert "Skills" not in text and "Education" not in text      # description 里已有的不重复；结构化对象跳过

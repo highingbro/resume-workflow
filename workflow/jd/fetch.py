@@ -6,6 +6,8 @@
 # - read_page 产出的 method 由 web 改为 playwright，对应 jd_documents.fetch_method。
 # - fetch_api 用 workflow.net.get 发请求（同一网站限速、429 按 Retry-After 等待后重试 1 次），
 #   不再直接调用 requests.get。
+# - read_page 除了 description，还读 JobPosting 的 responsibilities、qualifications 等字段（posting_text）：
+#   Meta 的 description 只有简介，职责和要求在另外两个字段里，只读 description 会丢掉大半内容。
 
 """从公开的招聘系统接口取 JD，不登录。
 
@@ -175,6 +177,27 @@ def job_posting(scripts: list[str]) -> dict | None:
     return None
 
 
+_POSTING_FIELDS = (("responsibilities", "Responsibilities"), ("qualifications", "Qualifications"),
+                   ("experienceRequirements", "Experience"), ("educationRequirements", "Education"),
+                   ("skills", "Skills"))
+
+
+def posting_text(posting: dict) -> str:
+    """JobPosting 里的 JD 全文。description 里已经有的内容不重复加。"""
+    # 有的网站把描述转义了两次
+    text = tidy(html_to_text(html.unescape(posting["description"])))
+    for key, heading in _POSTING_FIELDS:
+        value = posting.get(key)
+        if isinstance(value, list):
+            value = "\n".join(v for v in value if isinstance(v, str))
+        if not isinstance(value, str):
+            continue                        # 有的网站这里是结构化对象，没有可读的句子
+        extra = tidy(html_to_text(html.unescape(value)))
+        if extra and extra not in text:
+            text += f"\n\n{heading}\n{extra}"
+    return text
+
+
 def read_page(status: int, title: str, scripts: list[str], areas: list[str], body: str) -> JobPage:
     """从浏览器读到的页面内容里取 JD。浏览器部分在本机的 fetch_pending 里。"""
     if status in (404, 410):
@@ -183,8 +206,7 @@ def read_page(status: int, title: str, scripts: list[str], areas: list[str], bod
         raise JobBlocked("网站不允许自动读取")
     posting = job_posting(scripts)
     if posting:
-        # 有的网站把描述转义了两次
-        text = tidy(html_to_text(html.unescape(posting["description"])))
+        text = posting_text(posting)
         if len(text) >= MIN_CHARS:
             return JobPage(str(posting.get("title") or title).strip(), text, "playwright")
     main = max(areas, key=len, default="")

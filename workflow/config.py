@@ -52,6 +52,10 @@ EMBED_MAX_TOKENS = 512         # 模型单段输入上限，JD 切块不能超�
 TIME_BUDGET_MIN = 35           # 单次 discover 运行上限；Actions job 超时是 45
 BAD_RATIO = 0.2                # listings.json 坏记录超过这个比例才判定格式变了
 MIN_INTERVAL = 1.0             # 同一 host 两次请求的最小间隔（秒）
+BROWSER_CONCURRENCY = 5        # 本机补抓时同时打开几个网站；同一网站始终一个接一个
+LOCAL_FETCH_BUDGET_MIN = 15    # 单次本机补抓的时间上限
+LOCAL_FETCH_ATTEMPTS = 3       # 一个岗位最多补抓几次；用完后只能手动粘贴 JD
+LOCAL_FETCH_GAP_HOURS = 12     # 两次补抓至少间隔这么久：每次打开界面都会补抓，网站故障当天多半好不了
 MAX_JD_CHARS = 8_000           # 认不出段落标题时，保留全文的截断长度
 RECENCY_TAU_DAYS = 14          # recency = exp(-发布天数 / τ)
 
