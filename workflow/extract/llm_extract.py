@@ -138,8 +138,7 @@ def extract_jd(title: str, text: str, taxonomy: Taxonomy, *, prompt: str | None 
     problem = ""
     for _ in range(config.MAX_RETRIES + 1):
         try:
-            reply = client.chat(prompt, user_message(title, text), max_tokens=config.LLM_MAX_TOKENS,
-                                json_mode=config.LLM_JSON_MODE)
+            reply = client.chat(prompt, user_message(title, text), json_mode=config.LLM_JSON_MODE)
         except client.LLMCallError as exc:
             exc.replies = replies          # 前几次格式不对的回复也要记账
             raise

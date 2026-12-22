@@ -2,7 +2,7 @@
 # 改动：
 # - 重试次数用 config.MAX_RETRIES（1 次），tracker 默认是 3 次；
 # - key 在调用时才从环境变量读，不放进 config 模块；
-# - 新增 chat()：返回回复和 token 用量，可选 max_tokens 和 JSON 输出模式；
+# - 新增 chat()：返回回复和 token 用量，可选 JSON 输出模式；默认关闭思考（config.LLM_THINKING）；
 #   LOG_LLM_REQUESTS=true 时把请求体存到 local/llm_requests/，供隐私检查（§14）。chat_completion 保留原接口。
 
 """调用大模型（DashScope 兼容接口）。只发送 JD 和开放题需要的内容，不发送个人资料。
@@ -62,8 +62,7 @@ def _log_request(body: dict) -> None:
     (folder / name).write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def chat(system_prompt: str, user_content: str, *, max_tokens: int | None = None,
-         json_mode: bool = False, model: str | None = None) -> LLMReply:
+def chat(system_prompt: str, user_content: str, *, json_mode: bool = False, model: str | None = None) -> LLMReply:
     """单轮对话，返回回复文字和用量。"""
     api_key = os.environ.get("DASHSCOPE_API_KEY")
     if not api_key:
@@ -73,9 +72,8 @@ def chat(system_prompt: str, user_content: str, *, max_tokens: int | None = None
         "model": model,
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
         "temperature": 0,
+        "enable_thinking": config.LLM_THINKING,
     }
-    if max_tokens:
-        body["max_tokens"] = max_tokens
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     _log_request(body)
