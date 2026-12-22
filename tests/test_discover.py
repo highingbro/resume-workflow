@@ -6,6 +6,7 @@ from collections import Counter
 import pytest
 
 from workflow import discover, settings
+from workflow.extract import hard
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
 from workflow.settings import JobCriteria
 from workflow.sources import ashby, greenhouse, simplify
@@ -55,9 +56,9 @@ def world(monkeypatch):
     return state
 
 
-def run_as_discover(conn, deadline=None):
+def run_as_discover(conn, deadline=None, criteria=CRITERIA):
     with conn.transaction():
-        settings.push(conn, CRITERIA)
+        settings.push(conn, criteria)
     conn.execute("set role discover_role")
     try:
         return discover.run(conn, deadline if deadline is not None else time.monotonic() + 3600)
@@ -145,13 +146,22 @@ def test_rules_run_after_jd_and_record_skills(aconn, world, monkeypatch):
     assert got["PhD Research Intern"][:2] == ("filtered_out", "rule:phd_only")
     assert funnel["4_filtered_phd_only"] == 1 and funnel["4_kept"] >= 1
     features = aconn.execute("select features from jobs where title = 'Data Intern 1'").fetchone()[0]
-    assert features["rules_version"] == "1" and {"Python", "SQL"} <= set(features["rule_skills"])
+    assert features["rules_version"] == hard.check_version(CRITERIA) and {"Python", "SQL"} <= set(features["rule_skills"])
 
 
 def test_rules_are_not_rerun_for_the_same_version(aconn, world):
     run_as_discover(aconn)
     funnel, _ = run_as_discover(aconn)
     assert not [k for k in funnel if k.startswith("4_")]      # 第一次已按当前版本查过，不再重查
+
+
+def test_changed_criteria_recheck_rule_filtered_jobs(aconn, world, monkeypatch):
+    page = "Requirements: Python and SQL. You must graduate between September 2027 and December 2027. " + LONG
+    monkeypatch.setattr(discover, "get_jd", lambda url, title, jd_html=None, jd_endpoint=None: JobPage(title, page, "api"))
+    run_as_discover(aconn)
+    assert jobs(aconn)["Data Intern 1"][:2] == ("filtered_out", "rule:graduation")
+    run_as_discover(aconn, criteria=CRITERIA.model_copy(update={"graduation": "2027-12"}))
+    assert jobs(aconn)["Data Intern 1"][:2] == ("new", None)
 
 
 # ---------- 阶段 6：LLM 抽取 ----------

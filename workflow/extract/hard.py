@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 
@@ -21,6 +22,13 @@ from workflow.filters import is_remote, region
 from workflow.settings import JobCriteria
 
 RULES_VERSION = "1"     # 规则改了就加 1，已检查过的岗位会按新规则重查
+
+
+def check_version(criteria: JobCriteria) -> str:
+    """规则版本加求职条件的摘要：规则或条件（毕业时间、学期）任何一个变了，岗位都要重查。"""
+    digest = hashlib.sha256(criteria.model_dump_json().encode()).hexdigest()[:8]
+    return f"{RULES_VERSION}-{digest}"
+
 
 # ---------- 日期与窗口 ----------
 
