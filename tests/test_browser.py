@@ -10,6 +10,8 @@ import pytest
 from workflow.jd import browser
 from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError
 
+pytestmark = pytest.mark.browser
+
 BODY = "Build data pipelines in Python and SQL with the platform team. " * 30
 NEEDS = "Graduation date of December 2027 or later. Experience with Spark and Airflow is required for this role."
 POSTING = json.dumps({"@type": "JobPosting", "title": "Data Engineering Intern", "description": BODY})

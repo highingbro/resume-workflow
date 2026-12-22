@@ -1,0 +1,42 @@
+# 每次提交跑测试（§13）。不用任何 secret：数据库是临时容器，LLM 全部是假的，测试数据全是虚构的。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17          # 和 Supabase 的大版本一致
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1        # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0    # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-*.lock
+      - run: pip install --require-hashes -r requirements-local.lock -r requirements-dev.lock
+      # Supabase 自带这两个角色；建出来，迁移里收回权限的语句才会真的执行
+      - run: psql "$TEST_DATABASE_URL" -c "create role anon nologin; create role authenticated nologin;"
+      - run: pytest -q -m "not browser"

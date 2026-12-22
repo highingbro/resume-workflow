@@ -34,7 +34,7 @@ PROFILE_PATH = BASE_DIR / _read_setting("PROFILE_PATH", "local/profile.yaml")
 
 # ---------- LLM（阿里云百炼，只用免费额度）----------
 LLM_BASE_URL = _read_setting("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
-LLM_MODEL = _read_setting("LLM_MODEL", "deepseek-v4.1-flash")  # 换模型由用户手动改
+LLM_MODEL = _read_setting("LLM_MODEL", "")   # 换模型由用户手动改；没有默认值，没设就不调 LLM，免得悄悄花另一个模型的额度
 LLM_TOKEN_CAP = 100_000        # 每个模型的免费额度上限，用量按模型分开记在 llm_usage 表
 LLM_TOKEN_MARGIN = 5_000       # 剩余不足这么多就不再发起新调用，单次调用的用量事先不知道
 LLM_TIMEOUT = 120

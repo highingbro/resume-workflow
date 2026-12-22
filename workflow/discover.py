@@ -385,20 +385,24 @@ def extract(conn: psycopg.Connection, job_ids: list[int], discovery_run_id: int 
 
 # ---------- 整次运行 ----------
 
+def can_extract() -> bool:
+    return bool(os.environ.get("DASHSCOPE_API_KEY") and config.LLM_MODEL)
+
+
 def rank_and_extract(conn: psycopg.Connection, run_id: int | None, deadline: float,
                      funnel: Counter, errors: Counter) -> None:
     """第 5–7 阶段。本机补抓 JD 之后也走这里。"""
-    has_key = bool(os.environ.get("DASHSCOPE_API_KEY"))
+    llm = can_extract()
     try:
-        rough.embed_new(conn, deadline - (LLM_RESERVE_SECONDS if has_key else 0), funnel)
+        rough.embed_new(conn, deadline - (LLM_RESERVE_SECONDS if llm else 0), funnel)
     except Exception as exc:  # noqa: BLE001  模型下载失败等：没有向量也能只按技能覆盖排
         errors[f"embed_{type(exc).__name__}"] += 1
     if not rough.score(conn, funnel):
         return
-    if has_key:
+    if llm:
         extract_top(conn, run_id, deadline, funnel, errors)
     else:
-        funnel["6_skipped_no_key"] = 1
+        funnel["6_skipped_no_key_or_model"] = 1
     final.score(conn, funnel)
 
 
