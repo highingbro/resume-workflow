@@ -1,8 +1,9 @@
 """每日岗位发现（§6、§8），在 GitHub Actions 上运行，也可以在本机运行。
 
-目前实现漏斗的 0–6 阶段：
+漏斗的 0–7 阶段：
   0. 汇总表和目标公司接口 → 1. 元数据过滤 → 2. 库内去重 → 3. 读 JD 并清洗 → 4. 规则硬过滤 → 5. 粗排 → 6. LLM 抽取
-最终打分（7）在后面的任务里接上。
+  → 7. 最终打分和匹配理由
+手动添加的岗位（sources 里有 manual）不会被过滤，不符合的条件记在 features.flags 里，由界面提示。
 
 - 第 0–2 阶段很便宜，每次都完整跑一遍、成批写库；求职条件改了，已有岗位的元数据过滤结果也会更新。
 - 第 3 阶段每个岗位单独提交；接近 TIME_BUDGET_MIN 就不再领取新岗位，正常退出，下次从没处理完的继续。
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field
 
 import psycopg
 import requests
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from workflow import config, db, settings
@@ -33,7 +35,7 @@ from workflow.filters import meta_reason
 from workflow.jd.acquire import get_jd
 from workflow.jd.clean import clean_jd, rule_text
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
-from workflow.rank import rough
+from workflow.rank import final, rough
 from workflow.settings import JobCriteria
 from workflow.sources import ashby, greenhouse, simplify, targets
 from workflow.sources.base import Posting
@@ -147,11 +149,12 @@ update jobs set
   is_active = filter_reason is distinct from 'jd:gone',   -- 接口说已关闭的，汇总表还挂着也不改回来
   status = case
     when filter_reason is not null and filter_reason not like 'meta:%%' then status
-    when %(reason)s::text is not null then 'filtered_out'
+    when %(reason)s::text is not null and not 'manual' = any(sources) then 'filtered_out'
     when status = 'filtered_out' then 'new'
     else status end,
   filter_reason = case
     when filter_reason is not null and filter_reason not like 'meta:%%' then filter_reason
+    when 'manual' = any(sources) then null
     else %(reason)s::text end
 where id = %(id)s
 """
@@ -228,7 +231,7 @@ def read_jds(conn: psycopg.Connection, by_id: dict[int, Group], deadline: float,
              funnel: Counter, errors: Counter) -> None:
     rows = conn.execute("select id, url, title, platform from jobs "
                         "where status = 'new' and jd_hash is null and is_active "
-                        "order by first_seen_at, id").fetchall()
+                        "order by date_posted desc nulls last, id").fetchall()     # 一次读不完时，新发布的先读
     funnel["3_pending"] = len(rows)
     for done, (job_id, url, title, platform) in enumerate(rows):
         if time.monotonic() >= deadline:
@@ -257,7 +260,8 @@ def read_jds(conn: psycopg.Connection, by_id: dict[int, Group], deadline: float,
 
 _RULE_UPDATE = """
 update jobs set
-  status = case when %(reason)s::text is not null then 'filtered_out' else 'new' end,
+  status = case when %(reason)s::text is not null then 'filtered_out'
+                when status = 'filtered_out' then 'new' else status end,
   filter_reason = %(reason)s::text,
   features = coalesce(features, '{}'::jsonb) || %(features)s
 where id = %(id)s
@@ -271,16 +275,19 @@ def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter
     """
     version = hard.check_version(criteria)
     rows = conn.execute(
-        "select j.id, j.title, j.terms, j.locations, d.sections, d.cleaned_text "
+        "select j.id, j.title, j.terms, j.locations, d.sections, d.cleaned_text, 'manual' = any(j.sources) "
         "from jobs j join jd_documents d on d.jd_hash = j.jd_hash "
-        "where j.is_active and (j.status = 'new' or (j.status = 'filtered_out' and j.filter_reason like 'rule:%%')) "
+        "where j.is_active and (j.status in ('new', 'scored', 'extraction_failed') "
+        "  or (j.status = 'filtered_out' and j.filter_reason like 'rule:%%')) "
         "and coalesce(j.features->>'rules_version', '') <> %s", (version,)).fetchall()
     if not rows:
         return
     taxonomy = rules.load_taxonomy()
     updates = []
-    for job_id, title, terms, locations, sections, cleaned_text in rows:
+    for job_id, title, terms, locations, sections, cleaned_text, manual in rows:
         result = hard.check(rule_text(sections), terms, locations, criteria, title)
+        if manual and result.reason:
+            result = hard.RuleResult(None, [result.reason])
         updates.append({
             "id": job_id,
             "reason": f"rule:{result.reason}" if result.reason else None,
@@ -298,23 +305,34 @@ def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter
 # ---------- 阶段 6：LLM 抽取 ----------
 
 def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline: float,
-                funnel: Counter, errors: Counter, limit: int | None = None) -> None:
-    """保证粗排前 LLM_TOP_K 名、还没处理过的岗位都有抽取结果，缺的才调 LLM。
+                funnel: Counter, errors: Counter) -> None:
+    """保证粗排前 LLM_TOP_K 名、还没标注的岗位都有抽取结果，缺的才调 LLM。同一公司最多占 MAX_PER_COMPANY 名，
+    手动添加的排在最前，之前没抽取成的会补上。
 
-    只看前几名，不往下抽：没有新岗位进前几名，重复运行就不花额度。换了模型也不重抽已有结果的 JD。
-    同一份 JD（jd_hash）只抽一次；额度快用完、key 被拒或免费额度用完（4xx）就停掉这一步，剩下的留到下次。
+    只看前几名，不往下抽：没有新岗位进前几名，重复运行就不花额度。
+    还有大量 JD 没读时（第一次全量要分几次），名次会大变，只抽界面上要显示的那几份。
     """
+    unread = conn.execute("select count(*) from jobs where status = 'new' and jd_hash is null and is_active").fetchone()[0]
+    limit = config.LLM_TOP_K if unread <= config.UNREAD_BACKLOG else min(config.LLM_TOP_K, config.DISPLAY_TOP_N)
+    ranked = conn.cursor(row_factory=dict_row).execute(
+        "select id, company_norm, jd_hash, 'manual' = any(sources) as manual from jobs "
+        "where status in ('new', 'scored') and is_active and user_status = 'none' and rough_score is not null "
+        "order by manual desc, rough_score desc, first_seen_at, id")
+    top = final.pick(ranked, limit, final.chosen(conn))
+    extract(conn, [job["id"] for job in top], discovery_run_id, deadline, funnel, errors)
+
+
+def extract(conn: psycopg.Connection, job_ids: list[int], discovery_run_id: int | None, deadline: float,
+            funnel: Counter, errors: Counter) -> None:
+    """按给定的先后抽取。同一份 JD（jd_hash）只抽一次，换了模型也不重抽；
+    额度快用完、key 被拒或免费额度用完（4xx）就停掉这一步，剩下的留到下次。"""
     model = config.LLM_MODEL
     rows = conn.execute(
-        "with ranked as ("                                               # 同一份 JD 挂在几个岗位上，只占一个名额
-        "  select distinct on (jd_hash) id, title, jd_hash, rough_score, first_seen_at from jobs "
-        "  where status in ('new', 'scored') and is_active and user_status = 'none' and rough_score is not null "
-        "  order by jd_hash, rough_score desc, id), "
-        "top as (select * from ranked order by rough_score desc, first_seen_at, id limit %s) "
-        "select t.id, t.title, t.jd_hash, d.cleaned_text from top t join jd_documents d on d.jd_hash = t.jd_hash "
-        "where not exists (select 1 from jd_extractions e where e.jd_hash = t.jd_hash and e.prompt_version = %s) "
-        "order by t.rough_score desc, t.first_seen_at, t.id",
-        (limit or config.LLM_TOP_K, llm_extract.PROMPT_VERSION)).fetchall()
+        "select j.id, j.title, j.jd_hash, d.cleaned_text from jobs j join jd_documents d on d.jd_hash = j.jd_hash "
+        "where j.id = any(%(ids)s) and not exists "
+        "(select 1 from jd_extractions e where e.jd_hash = j.jd_hash and e.prompt_version = %(version)s) "
+        "order by array_position(%(ids)s::bigint[], j.id)",
+        {"ids": job_ids, "version": llm_extract.PROMPT_VERSION}).fetchall()
     funnel["6_candidates"] = len(rows)
     if not rows:
         return
@@ -369,7 +387,7 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
 
 def rank_and_extract(conn: psycopg.Connection, run_id: int | None, deadline: float,
                      funnel: Counter, errors: Counter) -> None:
-    """第 5、6 阶段。本机补抓 JD 之后也走这里。"""
+    """第 5–7 阶段。本机补抓 JD 之后也走这里。"""
     has_key = bool(os.environ.get("DASHSCOPE_API_KEY"))
     try:
         rough.embed_new(conn, deadline - (LLM_RESERVE_SECONDS if has_key else 0), funnel)
@@ -381,6 +399,7 @@ def rank_and_extract(conn: psycopg.Connection, run_id: int | None, deadline: flo
         extract_top(conn, run_id, deadline, funnel, errors)
     else:
         funnel["6_skipped_no_key"] = 1
+    final.score(conn, funnel)
 
 
 def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:

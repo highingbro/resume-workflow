@@ -1,0 +1,272 @@
+"""最终打分、按名次选岗位、标注动作和手动添加（§8、§12）。"""
+
+import time
+from collections import Counter
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from workflow import config, decide, discover, manual_add, settings
+from workflow.jd.fetch import JobGone, JobPage, JobPageError
+from workflow.llm import client
+from workflow.rank import final
+from workflow.settings import JobCriteria
+
+CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=[], graduation="2028-03")
+JD = "Requirements\nStrong Python skills. Experience with Spark or SQL is required.\n" \
+     + "We build data pipelines with the platform team every day. " * 12
+
+
+@pytest.fixture
+def db_conn(migrated_db, one_card):
+    with psycopg.connect(migrated_db, autocommit=True) as c:
+        settings.push(c, CRITERIA)
+        yield c
+        c.execute("truncate jobs, jd_documents, settings, llm_usage restart identity cascade")
+
+
+def add_job(conn, n, *, must=None, nice=(), company="Acme", platform="greenhouse", days=0, known=None, status="new"):
+    conn.execute("insert into jd_documents (jd_hash, cleaned_text, sections, fetch_method) values (%s, %s, '[]', 'api')",
+                 (f"h{n}", JD))
+    if must is not None:
+        conn.execute("insert into jd_extractions (jd_hash, prompt_version, model, must_have, nice_to_have, direction, evidence) "
+                     "values (%s, 1, 'm', %s, %s, 'Data Engineering', %s)",
+                     (f"h{n}", Jsonb(must), Jsonb(list(nice)), Jsonb({"Python": "Strong Python skills.", "Rust": "Rust required."})))
+    return conn.execute(
+        "insert into jobs (platform, url_norm, url, company, company_norm, title, title_norm, status, jd_hash, features, date_posted, "
+        "rough_score) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now() - make_interval(days => %s), 0.5) returning id",
+        (platform, f"u{n}", f"https://x.com/{n}", company, company.lower(), f"J{n}", f"j{n}", status, f"h{n}",
+         Jsonb(known or {"rule_skills": ["Python"], "skill_hits": 1, "skill_total": 2, "sem_sim": 0.59}), days)).fetchone()[0]
+
+
+def job(conn, job_id, columns):
+    return conn.execute(f"select {columns} from jobs where id = %s", (job_id,)).fetchone()
+
+
+# ---------- 最终打分 ----------
+
+def test_score_and_reasons(db_conn):
+    a = add_job(db_conn, 1, must=[["Spark", "SQL"], ["Rust"]], nice=[["Python"]], days=14)
+    b = add_job(db_conn, 2)                                                 # 没有抽取结果
+    funnel = Counter()
+    final.score(db_conn, funnel)
+    score, status, features, reasons = job(db_conn, a, "score, status, features, reasons")
+    assert funnel["7_scored"] == 1 and status == "scored" and job(db_conn, b, "score, status") == (None, "new")
+    # 两项要求满足一项（Spark 或 SQL 会一个就算）；0.59 拉伸后是 0.5；14 天的新鲜度是 e^-1
+    assert score == pytest.approx(0.4 * 0.5 + 0.1 * 1 + 0.4 * 0.5 + 0.1 * 0.3679, abs=1e-3)
+    assert (features["must_met"], features["must_total"], features["missing_must"], features["direction"]) \
+        == (1, 2, 1, "Data Engineering")
+    assert features["rule_skills"] == ["Python"]                            # 前面阶段的特征还在
+    first, second = reasons["must"]
+    assert first["hits"] == ["SQL"] and first["card"] == "F01"
+    assert second == {"skills": ["Rust"], "hits": [], "sentence": "Rust required.", "card": None}
+
+
+def test_missing_requirements_neither_reward_nor_punish(db_conn):
+    a = add_job(db_conn, 1, must=[], nice=[])
+    final.score(db_conn, Counter())
+    features = job(db_conn, a, "features")[0]
+    assert features["must_cov"] == features["nice_cov"] == 0.25             # 用词表的命中：1 / (2 + 2)
+
+
+def test_proof_is_the_card_closest_to_the_jd():
+    cards = {"Python": ["F01", "F02", "S01"]}
+    assert final.explain([["Python"]], {}, cards, ["F09", "F02", "F01"])[0]["card"] == "F02"
+    assert final.explain([["Python"]], {}, {"Python": ["S01"]}, ["F09"])[0]["card"] == "S01"
+
+
+def test_decided_and_closed_jobs_keep_their_score(db_conn):
+    a = add_job(db_conn, 1, must=[["Python"]])
+    db_conn.execute("update jobs set user_status = 'skip' where id = %s", (a,))
+    final.score(db_conn, Counter())
+    assert job(db_conn, a, "score")[0] is None
+
+
+# ---------- 每家公司的上限 ----------
+
+def ranked(*pairs):
+    return [{"id": i, "company_norm": company, "jd_hash": jd, "manual": False} for i, (company, jd) in enumerate(pairs)]
+
+
+def test_company_limit(monkeypatch):
+    monkeypatch.setattr(config, "MAX_PER_COMPANY", 2)
+    jobs = ranked(("a", "1"), ("a", "2"), ("a", "3"), ("b", "4"), ("b", "4"), ("c", "5"))
+    assert [j["id"] for j in final.pick(jobs, 10, Counter())] == [0, 1, 3, 5]             # a 只留两个；同一份 JD 只算一次
+    assert [j["id"] for j in final.pick(jobs, 2, Counter({"a": 1}))] == [0, 3]            # 已标要投的占名额
+    assert [j["id"] for j in final.pick(jobs, 10, Counter({"a": 2}))] == [3, 5]
+    jobs[2]["manual"] = True
+    assert [j["id"] for j in final.pick(jobs, 10, Counter({"a": 2}))] == [2, 3, 5]        # 手动添加的不受限制
+
+
+def fake_llm(monkeypatch):
+    asked = []
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
+    monkeypatch.setattr(config, "LLM_MODEL", "fake-model")
+    monkeypatch.setattr(client, "chat", lambda system, user, **k: asked.append(user.splitlines()[0]) or client.LLMReply(
+        '{"direction": "Data Engineering", "must_have": [["Python"], ["Spark", "SQL"]], "nice_to_have": []}', "m", 100, 20, 1))
+    return asked
+
+
+def test_extraction_respects_company_limit_and_backlog(db_conn, monkeypatch):
+    asked = fake_llm(monkeypatch)
+    monkeypatch.setattr(config, "MAX_PER_COMPANY", 2)
+    ids = [add_job(db_conn, n) for n in range(4)] + [add_job(db_conn, 9, company="Globex")]
+    decide.decide(db_conn, ids[0], "apply")
+    args = (None, time.monotonic() + 60, Counter(), Counter())
+    monkeypatch.setattr(config, "UNREAD_BACKLOG", -1)                       # 还有很多没读：只抽要显示的
+    monkeypatch.setattr(config, "DISPLAY_TOP_N", 1)
+    discover.extract_top(db_conn, *args)
+    assert asked == ["Job title: J1"]
+    monkeypatch.setattr(config, "UNREAD_BACKLOG", 300)
+    discover.extract_top(db_conn, *args)
+    assert asked == ["Job title: J1", "Job title: J9"]                      # Acme：一个要投 + J1，满了
+
+
+# ---------- 要投、不投、撤销 ----------
+
+def runs(conn, job_id):
+    return [r[0] for r in conn.execute("select status from apply_runs where job_id = %s order by created_at", (job_id,))]
+
+
+@pytest.mark.parametrize("platform, user_status, reason, queued", [
+    ("greenhouse", "apply", None, ["queued"]), ("ashby", "apply", None, ["queued"]),
+    ("workday", "manual_todo", "workday", []), ("lever", "manual_todo", "other", []), ("other", "manual_todo", "other", [])])
+def test_apply_goes_to_the_queue_or_the_manual_list(db_conn, platform, user_status, reason, queued):
+    a = add_job(db_conn, 1, must=[["Python"]], platform=platform)
+    final.score(db_conn, Counter())
+    decide.decide(db_conn, a, "apply")
+    decide.decide(db_conn, a, "apply")                                      # 连点两下也只有一份申请
+    assert job(db_conn, a, "user_status, manual_reason") == (user_status, reason) and runs(db_conn, a) == queued
+    label, sample, features = db_conn.execute("select label, sample_reason, features from labels").fetchone()
+    assert (label, sample, features["must_total"]) == ("apply", "top", 1) and features["score"] > 0
+
+
+def test_change_of_mind_and_undo(db_conn):
+    a = add_job(db_conn, 1)
+    decide.decide(db_conn, a, "apply")
+    decide.decide(db_conn, a, "skip")
+    assert job(db_conn, a, "user_status")[0] == "skip" and runs(db_conn, a) == ["abandoned"]
+    assert db_conn.execute("select label from labels").fetchall() == [("skip",)]
+    assert decide.undo(db_conn, a)
+    assert job(db_conn, a, "user_status")[0] == "none" and db_conn.execute("select count(*) from labels").fetchone()[0] == 0
+
+
+def test_started_application_cannot_be_undone(db_conn):
+    a = add_job(db_conn, 1)
+    decide.decide(db_conn, a, "apply")
+    db_conn.execute("update apply_runs set status = 'waiting_review'")
+    assert decide.undo(db_conn, a) is False and job(db_conn, a, "user_status")[0] == "apply"
+
+
+def test_manual_application_waits_for_registration(db_conn):
+    a = add_job(db_conn, 1)
+    decide.decide(db_conn, a, "apply")
+    decide.mark_applied(db_conn, a)
+    assert job(db_conn, a, "user_status, tracker_sync, applied_at is not null") == ("manual_applied", "pending", True)
+    assert runs(db_conn, a) == ["abandoned"] and decide.undo(db_conn, a) is False      # worker 不会再投一次
+
+
+def test_manual_timing(tmp_path):
+    path, row = tmp_path / "timing.csv", {"id": 7, "company": "公司, Inc", "title": "Intern", "platform": "workday"}
+    assert decide.finish_timing(7, path) is None
+    decide.start_timing(row, path)
+    decide.start_timing(row, path)                                          # 重新计时不留下两条
+    assert decide.started_at(7, path) is not None and decide.started_at(8, path) is None
+    assert decide.finish_timing(7, path) == 0.0 and decide.started_at(7, path) is None
+    assert [(r["company"], r["minutes"]) for r in decide._read_timing(path)] == [("公司, Inc", "0.0")]
+
+
+# ---------- 手动添加 ----------
+
+URL = "https://boards.greenhouse.io/acme/jobs/1001"
+
+
+def api(monkeypatch, result):
+    def get_jd(url, title, *args):
+        if isinstance(result, Exception):
+            raise result
+        return result
+    monkeypatch.setattr(manual_add, "get_jd", get_jd)
+
+
+def test_add_by_link(db_conn, monkeypatch):
+    asked = fake_llm(monkeypatch)
+    api(monkeypatch, JobPage("Data Intern", JD, "api"))
+    job_id, message = manual_add.add(db_conn, URL, "Acme")
+    assert job(db_conn, job_id, "status, sources, title, external_id") == ("scored", ["manual"], "Data Intern", "1001")
+    assert "匹配分" in message and len(asked) == 1
+    decide.decide(db_conn, job_id, "skip")
+    with pytest.raises(manual_add.CannotAdd, match="不投"):
+        manual_add.add(db_conn, URL, "Acme")
+
+
+def test_pasted_text_completes_a_job_the_site_blocks(db_conn, monkeypatch):
+    fake_llm(monkeypatch)
+    api(monkeypatch, JobPageError("no api"))
+    job_id, message = manual_add.add(db_conn, "https://careers.globex.com/1", "Globex", "ML Intern")
+    assert job(db_conn, job_id, "status")[0] == "needs_local_fetch" and "粘贴" in message
+    assert manual_add.add(db_conn, "https://careers.globex.com/1", "", "", JD)[0] == job_id
+    assert job(db_conn, job_id, "status")[0] == "scored"
+    assert db_conn.execute("select fetch_method from jd_documents").fetchall() == [("manual",)]
+
+
+def test_manual_job_without_requirements_is_extracted_first_next_time(db_conn, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    api(monkeypatch, JobPage("Data Intern", JD, "api"))
+    job_id, message = manual_add.add(db_conn, URL, "Acme")
+    assert "没有抽取到" in message and job(db_conn, job_id, "status")[0] == "new"
+    add_job(db_conn, 1)
+    db_conn.execute("update jobs set rough_score = 0.99 where id <> %s", (job_id,))
+    asked = fake_llm(monkeypatch)
+    monkeypatch.setattr(config, "LLM_TOP_K", 1)
+    discover.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
+    assert asked == ["Job title: Data Intern"]
+
+
+def test_manual_jobs_are_flagged_not_filtered(db_conn, monkeypatch):
+    """自己加的岗位不符合条件也留着，只提示；之后重跑规则和岗位发现也不会把它过滤掉。"""
+    fake_llm(monkeypatch)
+    api(monkeypatch, JobPage("Data Intern", JD + "\nPhD students only: currently pursuing a PhD is required.", "api"))
+    job_id, _ = manual_add.add(db_conn, URL, "Acme")
+    status, features = job(db_conn, job_id, "status, features")
+    assert status == "scored" and features["flags"] == ["phd_only"]
+    posting = manual_add.Posting("simplify", "greenhouse", "1001", "Acme", "Data Intern", URL, terms=["Summer 2020"])
+    discover.write(db_conn, {job_id: discover.Group(job_id, [posting])}, set(), CRITERIA, Counter())
+    assert job(db_conn, job_id, "status, filter_reason, sources") == ("scored", None, ["manual", "simplify"])
+
+
+def test_adding_a_filtered_job_brings_it_back(db_conn, monkeypatch):
+    fake_llm(monkeypatch)
+    api(monkeypatch, JobPageError("should not matter"))
+    a = add_job(db_conn, 1, status="filtered_out")
+    db_conn.execute("update jobs set filter_reason = 'rule:term', url_norm = 'x.com/1' where id = %s", (a,))
+    assert manual_add.add(db_conn, "https://x.com/1")[0] == a
+    assert job(db_conn, a, "status, filter_reason") == ("scored", None)
+
+
+@pytest.mark.parametrize("args, result, message", [
+    (("ftp://x.com",), None, "http"),
+    ((URL, "Acme", "", "too short"), None, "太短"),
+    ((URL, "Acme"), JobGone("closed"), "关闭"),
+    ((URL, "Acme"), JobPageError("down"), "职位名"),
+    ((URL, ""), JobPage("Data Intern", JD, "api"), "公司要填"),
+])
+def test_what_cannot_be_added(db_conn, monkeypatch, args, result, message):
+    api(monkeypatch, result)
+    with pytest.raises(manual_add.CannotAdd, match=message):
+        manual_add.add(db_conn, *args)
+    assert db_conn.execute("select count(*) from jobs").fetchone()[0] == 0
+
+
+# ---------- 规则改了，已打分的也要重查 ----------
+
+def test_scored_jobs_are_rechecked_when_rules_change(db_conn):
+    a = add_job(db_conn, 1, must=[["Python"]])
+    b = add_job(db_conn, 2, must=[["Python"]])
+    final.score(db_conn, Counter())
+    db_conn.execute("update jd_documents set sections = %s where jd_hash = 'h1'",
+                    (Jsonb([{"heading": "", "kind": "keep", "text": "Currently pursuing a PhD is required. PhD students only."}]),))
+    discover.apply_rules(db_conn, CRITERIA, Counter())
+    assert job(db_conn, a, "status, filter_reason") == ("filtered_out", "rule:phd_only")
+    assert job(db_conn, b, "status")[0] == "scored"

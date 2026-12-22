@@ -42,6 +42,7 @@ MAX_RETRIES = 1                # 网络请求、LLM 调用、Pydantic 校验失�
 LLM_THINKING = False           # 百炼的 enable_thinking。DeepSeek-V4 系列默认开，看不见的思考也计入额度，抽取用不着
 LLM_JSON_MODE = False          # response_format=json_object；实测 deepseek-v4.1-flash 支持；不开也没出过格式错，换到不支持的模型会整步停掉，所以不开
 LLM_TOP_K = 30                 # 只给粗排前这么多名的 JD 做抽取；每份约 1,800 token，10 万 token 约够 50 份
+UNREAD_BACKLOG = 300           # 没读的 JD 超过这么多时名次还会大变，只抽取界面上要显示的 DISPLAY_TOP_N 份
 
 # ---------- Embedding（本机计算，不用百炼）----------
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
@@ -61,3 +62,5 @@ RECENCY_TAU_DAYS = 14          # recency = exp(-发布天数 / τ)
 
 # ---------- 界面（§12）----------
 DISPLAY_TOP_N = 10
+MAX_PER_COMPANY = 5            # 同一公司最多占几个名额，已标「要投」的也算；排名页和 LLM 抽取都按它选
+TRACKER_DB_PATH = _read_setting("TRACKER_DB_PATH", "")     # 只读查重用；没填就不查重，界面上会提示
