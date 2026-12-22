@@ -26,6 +26,7 @@ def check(text, terms=(), locations=("NYC",), title=""):
     "- Graduating in the Fall of 2027 or in the Spring of 2028",
     "- Graduating Spring 2028 or Fall 2027",
     "- Expected graduation date: 2027 or 2028",
+    "Expected graduation date: May 2028",
     "Bachelor's students graduating in 2027. Master's students graduating in Winter 2028 are welcome.",
 ])
 def test_graduation_window_includes_mine(text):
@@ -38,6 +39,8 @@ def test_graduation_window_includes_mine(text):
     "Candidates must be graduating by May 2027.",
     "- Class of 2027",
     "Expected graduation date: December 2028 or later.",
+    "Expected graduation date: December 2027",
+    "Candidates graduating by January 2028.",
 ])
 def test_graduation_window_excludes_mine(text):
     assert check(text).reason == "graduation"
