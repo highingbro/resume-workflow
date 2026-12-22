@@ -32,3 +32,13 @@ def test_unknown_site_is_left_for_local_fetch(monkeypatch):
     monkeypatch.setattr(acquire.net, "get", lambda *a, **k: pytest.fail("认不出平台就不该发请求"))
     with pytest.raises(JobPageError):
         acquire.get_jd("https://careers.globex.com/jobs/77", "ML Intern")
+
+
+@pytest.mark.parametrize("text, gone", [
+    ("This position has been filled.", True),
+    ("The job you are looking for is no longer available.", True),
+    ("Applications are accepted on an ongoing basis until the position is filled.", False),
+    ("The posting stays open until it is removed. This position is no longer available.", True),
+])
+def test_open_until_filled_is_not_gone(text, gone):
+    assert acquire.says_gone(text) is gone
