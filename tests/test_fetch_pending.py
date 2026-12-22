@@ -35,9 +35,10 @@ def row(conn, job_id):
 
 
 @pytest.fixture
-def pages(monkeypatch):
+def pages(monkeypatch, one_card):
     """假的浏览器：按岗位 id 返回结果；记下读了哪些。"""
     state = {"results": {}, "asked": []}
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
 
     def read_all(targets, on_result, deadline):
         for t in targets:
@@ -65,6 +66,7 @@ def test_results_are_saved_and_rules_run(db_conn, pages):
     status, _, _, has_jd, note = row(db_conn, failed)
     assert (status, has_jd, note["attempts"], note["reason"]) == ("needs_local_fetch", False, 1, "页面打不开")
     assert funnel["fetched_playwright"] == 2 and funnel["gone"] == 1 and funnel["failed_页面打不开"] == 1
+    assert db_conn.execute("select rough_score is not null from jobs where id = %s", (ok,)).fetchone() == (True,)
     assert db_conn.execute("select distinct fetch_method from jd_documents").fetchall() == [("playwright",)]
 
 

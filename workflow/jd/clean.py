@@ -70,7 +70,8 @@ _DROP = re.compile(
 # 「保留」类里写任职要求的那些标题
 NEEDS = re.compile(r"qualif|requirement|skills|minimum|preferred|basic|nice.to.have|you have|you bring|"
                    r"you(?:'|’)?ll (?:need|bring)|looking for|who you are|about you|experience", re.I)
-_MIN_KEPT_CHARS = 300   # 保留下来的段落太短，多半是标题认错了，改用全文
+_MIN_KEPT_CHARS = 300   # 保留下来的段落太短，多半是标题认错了，放宽范围
+_THIN_CHARS = 1_000     # 不到这么长、又不到全文一半的，也当作认错了
 
 
 @dataclass(frozen=True)
@@ -108,15 +109,19 @@ def split_sections(text: str) -> list[tuple[str, str, str]]:
 
 
 def clean_jd(text: str, max_chars: int) -> CleanJD:
-    """发给 LLM 的文本：有「保留」类标题时只留这些段落；否则去掉「丢弃」类段落后保留其余全文，截断到 max_chars。
+    """发给 LLM 的文本：先只留「保留」类段落；剩得太少就改为去掉「丢弃」类段落；还是太少就用全文。后两种截断到 max_chars。
 
+    最后一步是因为认不出的标题会并进前一段：实测有公司的岗位介绍跟在 Salary Range 后面，被整段当成薪资。
     全部段落都存进 sections（带类别）。规则阶段查全部段落：实测有公司把「招哪个学期」写在公司介绍段里。
     """
     sections = split_sections(text)
     kept = [(h, body) for h, kind, body in sections if kind == "keep" and body]
     joined = "\n\n".join(f"{h}\n{body}" for h, body in kept)
-    if len(joined) < _MIN_KEPT_CHARS:
-        kept = [(h, body) for h, kind, body in sections if kind != "drop" and body]
+    total = sum(len(body) for _, _, body in sections)
+    for kinds in (("keep", "other"), ("keep", "other", "drop")):
+        if len(joined) >= _THIN_CHARS or (len(joined) >= _MIN_KEPT_CHARS and len(joined) * 2 >= total):
+            break
+        kept = [(h, body) for h, kind, body in sections if kind in kinds and body]
         joined = "\n\n".join(f"{h}\n{body}" if h else body for h, body in kept)[:max_chars]
     joined = joined.strip()
     return CleanJD(joined, [{"heading": h, "kind": kind, "text": body} for h, kind, body in sections],

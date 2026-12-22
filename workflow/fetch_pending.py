@@ -5,7 +5,7 @@
 
 1. 取 needs_local_fetch 的岗位，新发布的先读；有公开接口的先再试一次接口（上次可能只是限流）；
 2. 剩下的用浏览器读，每读完一个就写库，中途关掉也不丢；
-3. 读到的 JD 走和岗位发现一样的规则硬过滤。
+3. 读到的 JD 走和岗位发现一样的规则硬过滤、粗排和 LLM 抽取。
 
 没读到的记下次数和原因（features.local_fetch），隔 LOCAL_FETCH_GAP_HOURS 才再试，满 LOCAL_FETCH_ATTEMPTS 次就不再试；
 网站明确不让自动读取的，一次就停。这些岗位只能手动粘贴 JD。
@@ -28,6 +28,7 @@ from workflow.jd import browser
 from workflow.jd.acquire import get_jd
 from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, api_url
 
+RANK_SECONDS = 300
 LOCK_KEY = 7_201_607        # 界面和 worker 可能同时启动补抓，只让一个跑
 
 _PENDING = """
@@ -84,7 +85,10 @@ def run(conn: psycopg.Connection, deadline: float, limit: int | None = None) -> 
     if for_browser:
         funnel["left_for_next_run"] = browser.read_all(for_browser, store, deadline)
     discover.apply_rules(conn, criteria, funnel)
-    return funnel
+    errors: Counter = Counter()
+    # 浏览器可能用完了时间，后面这几步另给几分钟
+    discover.rank_and_extract(conn, None, max(deadline, time.monotonic() + RANK_SECONDS), funnel, errors)
+    return funnel + Counter({f"error_{k}": v for k, v in errors.items()})
 
 
 def main(argv: list[str]) -> int:
