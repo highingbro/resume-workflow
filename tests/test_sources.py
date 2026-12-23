@@ -176,6 +176,15 @@ def test_same_host_is_spaced_out(monkeypatch, no_real_waiting):
     assert len(no_real_waiting) == 1 and 0 < no_real_waiting[0] <= 1.0
 
 
+def test_workday_companies_on_the_same_servers_share_the_limit(monkeypatch, no_real_waiting):
+    queue(monkeypatch, FakeResponse(200), FakeResponse(200), FakeResponse(200))
+    net.get("https://acme.wd1.myworkdayjobs.com/x")
+    net.get("https://globex.wd5.myworkdayjobs.com/x")
+    assert no_real_waiting == []
+    net.get("https://initech.wd1.myworkdayjobs.com/x")
+    assert len(no_real_waiting) == 1
+
+
 def test_rate_limit_waits_for_retry_after_then_retries_once(monkeypatch, no_real_waiting):
     calls = queue(monkeypatch, FakeResponse(429, headers={"Retry-After": "7"}), FakeResponse(200))
     assert net.get("https://a.example/x").status_code == 200

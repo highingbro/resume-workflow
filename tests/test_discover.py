@@ -137,6 +137,15 @@ def test_one_bad_jd_does_not_stop_the_run(aconn, world, monkeypatch):
     assert {r[0] for r in aconn.execute("select status from jobs where is_active and filter_reason is null")} == {"needs_local_fetch"}
 
 
+def test_blocked_api_is_left_for_local_fetch_with_a_reason(aconn, world, monkeypatch):
+    def blocked(url, title, jd_html=None, jd_endpoint=None):
+        raise JobPageError("网站限制了访问（429）")
+    monkeypatch.setattr(discover, "get_jd", blocked)
+    funnel, errors = run_as_discover(aconn)
+    assert funnel["3_needs_local_fetch_greenhouse"] == 2 and funnel["3_needs_local_fetch_other"] == 1
+    assert errors == {"jd_greenhouse: 网站限制了访问（429）": 2}       # 没有接口的网站本来就读不到，不算错误
+
+
 def test_rules_run_after_jd_and_record_skills(aconn, world, monkeypatch):
     world["listings"].append(listing(5, title="PhD Research Intern"))
 
