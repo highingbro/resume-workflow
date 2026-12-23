@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from workflow.filters import is_remote, region
 from workflow.settings import JobCriteria
 
-RULES_VERSION = "2"     # 规则改了就加 1，已检查过的岗位会按新规则重查
+RULES_VERSION = "3"     # 规则改了就加 1，已检查过的岗位会按新规则重查
 
 
 def check_version(criteria: JobCriteria) -> str:
@@ -134,8 +134,10 @@ def graduation_check(text: str, graduation: str) -> tuple[str | None, bool]:
 # ---------- 学位 ----------
 
 _PHD_REQUIRED = re.compile(
-    r"\b(?:pursuing|enrolled\s+in|currently\s+in|candidate\s+for|working\s+towards?|attain|completing)\s+"
-    r"(?:a\s+|an\s+|your\s+)?(?:ph\.?\s?d|doctoral|doctorate)"
+    r"\b(?:pursuing|enrolled\s+in(?:\s+or\s+have\s+completed)?|currently\s+in|candidate\s+for|working\s+towards?|attain|"
+    r"obtain(?:ing)?|completing),?\s+(?:a\s+|an\s+|your\s+)?(?:final[- ]year\s+)?(?:ph\.?\s?d|doctoral|doctorate)"
+    r"|\bminimum\s+education(?:\s+level)?\s*:\s*ph\.?\s?d"
+    r"|\blooking\s+for\s+ph\.?\s?d\.?\s+(?:research\s+)?(?:interns?|students?|candidates?)"
     r"|\bph\.?\s?d\.?\s+(?:students?|candidates?)\s+only\b"
     r"|\bonly\s+(?:open\s+to\s+|accepting\s+)?ph\.?\s?d\.?\s+(?:students?|candidates?)"
     r"|^\W*(?:current\s+)?ph\.?\s?d\.?\s+(?:students?|candidates?)\b", re.I | re.M)
@@ -143,8 +145,30 @@ _MASTER = re.compile(r"\bmaster'?s?\b|\bmasters\b|\bm\.s\.|\bmsc?\b(?!\s+(?:offi
                      re.I)
 
 
-def degree_reason(text: str) -> str | None:
-    return "phd_only" if _PHD_REQUIRED.search(text) and not _MASTER.search(text) else None
+_PHD_TITLE = re.compile(r"\bph\.?\s?d\b", re.I)
+_LOWER_DEGREE = re.compile(r"\b(?:b\.?s\.?|bsc|bachelor'?s?|undergrad\w*|graduate)\b", re.I)
+
+
+# 要求类的小标题；PhD 写在 Preferred Qualifications 这类标题下面，就只是优先条件
+_NEEDS_HEADING = re.compile(r"^\W*(?=.{0,60}$).*\b(?:qualifications?|requirements?|required|minimum|nice\s+to\s+have|bonus)\b.*$",
+                            re.I | re.M)
+_SOFT_HEADING = re.compile(r"\b(?:preferred|desired|nice\s+to\s+have|bonus)\b", re.I)
+
+
+def _requires_phd(text: str) -> bool:
+    for found in _PHD_REQUIRED.finditer(text):
+        headings = [h[0] for h in _NEEDS_HEADING.finditer(text, 0, found.start())]
+        if not (headings and _SOFT_HEADING.search(headings[-1])):
+            return True
+    return False
+
+
+def degree_reason(text: str, title: str = "") -> str | None:
+    """正文明确要求 PhD，或职位名写着 PhD；正文或职位名提到硕士的都保留。"""
+    if _MASTER.search(text) or _MASTER.search(title):
+        return None
+    named = _PHD_TITLE.search(title) and not _LOWER_DEGREE.search(title)
+    return "phd_only" if named or _requires_phd(text) else None
 
 
 # ---------- 年级 ----------
@@ -207,7 +231,7 @@ def check(text: str, listing_terms: list[str], locations: list[str], criteria: J
     known_terms = [t for t in listing_terms if re.search(rf"{_SEASON}\s+20\d\d", t, re.I)]
     for reason in (
         grad_reason,
-        degree_reason(text),
+        degree_reason(text, title),
         year_level_reason(text),
         None if known_terms else term_reason(text, locations, criteria, title),   # 汇总表给了学期就以它为准
     ):
