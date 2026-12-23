@@ -8,6 +8,7 @@
 #   不再直接调用 requests.get。
 # - read_page 除了 description，还读 JobPosting 的 responsibilities、qualifications 等字段（posting_text）：
 #   Meta 的 description 只有简介，职责和要求在另外两个字段里，只读 description 会丢掉大半内容。
+# - 请求接口的部分拆成 read_api，从列表发现的岗位也用它；429 和人机验证单独用 JobRefusedForNow 表示。
 
 """从公开的招聘系统接口取 JD，不登录。
 
@@ -53,6 +54,10 @@ class JobPageError(Exception):
 
 class JobBlocked(JobPageError):
     """网站要求登录、验证，或限制了访问。"""
+
+
+class JobRefusedForNow(JobBlocked):
+    """限流，或随机要求人机验证：这次不再试，也不换浏览器去过验证；隔一段时间可以再试。"""
 
 
 class JobGone(JobPageError):
@@ -143,20 +148,28 @@ def parse_api(url: str, data: dict) -> JobPage:
     return JobPage((title or "").strip(), tidy(html_to_text(body or "")), "api", location or "")
 
 
-def fetch_api(url: str) -> JobPage | None:
-    endpoint = api_url(url)
-    if endpoint is None:
-        return None
+def read_api(endpoint: str) -> JobPage:
+    if net.resting(endpoint):
+        raise JobRefusedForNow("网站要求人机验证，暂停请求")
     try:
         response = net.get(endpoint, headers=_HEADERS, timeout=TIMEOUT_SECONDS)
+        if net.is_challenge(response):
+            raise JobRefusedForNow("网站要求人机验证")
         if response.status_code in (404, 410):
             raise JobGone("职位已下线")
-        if response.status_code in (401, 403, 429):
+        if response.status_code == 429:
+            raise JobRefusedForNow("网站限制了访问（429）")
+        if response.status_code in (401, 403):
             raise JobBlocked(f"网站限制了访问（{response.status_code}）")
         response.raise_for_status()
         return parse_api(endpoint, response.json())
     except (requests.RequestException, ValueError) as exc:
         raise JobPageError(f"接口没有返回职位（{type(exc).__name__}）") from exc
+
+
+def fetch_api(url: str) -> JobPage | None:
+    endpoint = api_url(url)
+    return None if endpoint is None else read_api(endpoint)
 
 
 def job_posting(scripts: list[str]) -> dict | None:

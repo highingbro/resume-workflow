@@ -3,7 +3,7 @@ import time
 import pytest
 
 from workflow import config, fetch_pending, settings
-from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError
+from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, JobRefusedForNow
 from workflow.settings import JobCriteria
 
 CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=[], graduation="2028-03")
@@ -88,6 +88,22 @@ def test_blocked_site_is_not_tried_again(db_conn, pages):
     pages["results"] = {job: JobBlocked("网站不允许自动读取")}
     go(db_conn)
     assert row(db_conn, job)[4]["attempts"] == config.LOCAL_FETCH_ATTEMPTS
+
+
+def test_human_check_waits_instead_of_using_the_browser(db_conn, pages, monkeypatch):
+    first = add(db_conn, 1, "https://acme.wd1.myworkdayjobs.com/x/job/NYC/Data-Intern_JR1")
+    second = add(db_conn, 2, "https://globex.wd1.myworkdayjobs.com/x/job/NYC/Data-Intern_JR2")
+    asked = []
+
+    def get_jd(url, title):
+        asked.append(url)
+        monkeypatch.setattr(fetch_pending.net, "resting", lambda endpoint: True)
+        raise JobRefusedForNow("网站要求人机验证")
+    monkeypatch.setattr(fetch_pending, "get_jd", get_jd)
+    funnel = go(db_conn)
+    notes = [row(db_conn, job)[4] for job in (first, second)]
+    assert len(asked) == 1 and pages["asked"] == [] and funnel["resting"] == 1
+    assert sorted(note["attempts"] if note else 0 for note in notes) == [0, 1]      # 没请求的不算一次；以后还会再试
 
 
 def test_api_is_tried_before_the_browser(db_conn, pages, monkeypatch):

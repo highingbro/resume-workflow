@@ -9,6 +9,7 @@
 
 没读到的记下次数和原因（features.local_fetch），隔 LOCAL_FETCH_GAP_HOURS 才再试，满 LOCAL_FETCH_ATTEMPTS 次就不再试；
 网站明确不让自动读取的，一次就停。这些岗位只能手动粘贴 JD。
+接口限流或要求人机验证的（Workday 大的服务器组会随机要求），不换浏览器去过验证，隔一段时间再试接口。
 """
 
 from __future__ import annotations
@@ -23,10 +24,10 @@ from collections import Counter
 import psycopg
 from psycopg.types.json import Jsonb
 
-from workflow import config, db, discover, settings
+from workflow import config, db, discover, net, settings
 from workflow.jd import browser
 from workflow.jd.acquire import get_jd
-from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, api_url
+from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, JobRefusedForNow, api_url
 
 RANK_SECONDS = 300
 LOCK_KEY = 7_201_607        # 界面和 worker 可能同时启动补抓，只让一个跑
@@ -43,7 +44,7 @@ limit %s
 
 
 def record_failure(conn: psycopg.Connection, job_id: int, attempts: int, exc: JobPageError) -> None:
-    if isinstance(exc, JobBlocked):
+    if isinstance(exc, JobBlocked) and not isinstance(exc, JobRefusedForNow):
         attempts = config.LOCAL_FETCH_ATTEMPTS
     conn.execute(
         "update jobs set features = coalesce(features, '{}'::jsonb) || "
@@ -72,11 +73,15 @@ def run(conn: psycopg.Connection, deadline: float, limit: int | None = None) -> 
     for_browser = []
     for job_id, url, title, _ in rows:
         target = browser.Target(job_id, url, title)
-        if api_url(url) is not None and time.monotonic() < deadline:
+        endpoint = api_url(url)
+        if endpoint and net.resting(endpoint):
+            funnel["resting"] += 1                  # 没有请求，不算一次尝试
+            continue
+        if endpoint and time.monotonic() < deadline:
             try:
                 store(target, get_jd(url, title))
                 continue
-            except JobGone as exc:
+            except (JobGone, JobBlocked) as exc:
                 store(target, exc)
                 continue
             except JobPageError:

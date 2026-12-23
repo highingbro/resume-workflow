@@ -45,6 +45,7 @@ def no_real_waiting(monkeypatch):
 
     waits: list[float] = []
     monkeypatch.setattr(net, "_last_request", {})
+    monkeypatch.setattr(net, "_challenges", {})
     monkeypatch.setattr(net.time, "sleep", waits.append)
     return waits
 
