@@ -69,15 +69,32 @@ def test_unparsed_graduation_requirement_is_kept_and_flagged():
     "Current graduate student in a quantitative discipline, expecting to attain a Ph.D. in statistics.",
     "This internship is open to PhD students only.",
     "- PhD candidate in Computer Science or Electrical Engineering",
+    "Currently has, or is in the process of obtaining, a Ph.D. degree in Computer Science",
+    "Minimum Education Level: PhD",
+    "We are looking for PhD research interns with expertise in optimization",
+    "Preferred Qualifications\n- Published papers\nMinimum Qualifications\n- Currently pursuing a PhD in Physics",
 ])
 def test_phd_only_is_filtered(text):
     assert check(text).reason == "phd_only"
+
+
+@pytest.mark.parametrize("title, text, reason", [
+    ("Research Scientist Intern - Ads - PhD", "Python required.", "phd_only"),
+    ("PhD Intern, Security Engineer", "Python required.", "phd_only"),
+    ("Software Engineer Intern - MS/PhD", "Python required.", None),
+    ("BS/PhD Data Science Intern", "Python required.", None),
+    ("Machine Learning PhD Intern", "Pursuing a Master's or PhD.", None),          # 正文说硕士也可以
+])
+def test_phd_in_the_title(title, text, reason):
+    assert hard.check(text, ["Summer 2027"], ["NYC"], CRITERIA, title).reason == reason
 
 
 @pytest.mark.parametrize("text", [
     "- Currently pursuing a BS, MS, or PhD in Computer Science",
     "Current university student pursuing a PhD or Master's degree in Machine Learning.",
     "Pursuing a PhD (preferred). Pay: $53/hr for Masters, $70/hr for PhD students.",
+    "Preferred Qualifications\n- Currently enrolled in or have completed a Ph.D. program in Physics",      # 只是优先
+    "You are an undergraduate, graduate or PhD student pursuing a degree in Mechanical Engineering",
     "Our CEO earned his Ph.D. at Stanford.",                           # 提到 PhD，但不是要求
     "Pursuing a Bachelor's degree in Computer Science.",               # 只招本科的不过滤
     "PhD students and M.S. students are both welcome to apply.",
