@@ -1,6 +1,6 @@
 """LLM 用量与免费额度（§7 llm_usage）。
 
-只用百炼的免费额度：每个模型约 LLM_TOKEN_CAP（10 万）token，换模型由用户手动改 LLM_MODEL。
+只用百炼的免费额度：每个模型约 LLM_TOKEN_CAP（100 万）token，换模型由用户手动改 LLM_MODEL。
 用量按模型累计，从数据库读，因为 Actions 和本机共用同一份额度。剩余不足 LLM_TOKEN_MARGIN 就不再发起新调用，
 剩下的岗位留到换了模型之后。
 

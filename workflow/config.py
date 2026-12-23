@@ -35,13 +35,13 @@ PROFILE_PATH = BASE_DIR / _read_setting("PROFILE_PATH", "local/profile.yaml")
 # ---------- LLM（阿里云百炼，只用免费额度）----------
 LLM_BASE_URL = _read_setting("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
 LLM_MODEL = _read_setting("LLM_MODEL", "")   # 换模型由用户手动改；没有默认值，没设就不调 LLM，免得悄悄花另一个模型的额度
-LLM_TOKEN_CAP = 100_000        # 每个模型的免费额度上限，用量按模型分开记在 llm_usage 表
+LLM_TOKEN_CAP = 1_000_000      # 每个模型的免费额度上限，用量按模型分开记在 llm_usage 表
 LLM_TOKEN_MARGIN = 5_000       # 剩余不足这么多就不再发起新调用，单次调用的用量事先不知道
 LLM_TIMEOUT = 120
 MAX_RETRIES = 1                # 网络请求、LLM 调用、Pydantic 校验失败，一律最多重试 1 次
 LLM_THINKING = False           # 百炼的 enable_thinking。DeepSeek-V4 系列默认开，看不见的思考也计入额度，抽取用不着
 LLM_JSON_MODE = False          # response_format=json_object；实测 deepseek-v4.1-flash 支持；不开也没出过格式错，换到不支持的模型会整步停掉，所以不开
-LLM_TOP_K = 30                 # 只给粗排前这么多名的 JD 做抽取；每份约 1,800 token，10 万 token 约够 50 份
+LLM_TOP_K = 30                 # 只给粗排前这么多名的 JD 做抽取；每份约 1,800 token，100 万 token 约够 550 份
 UNREAD_BACKLOG = 300           # 没读的 JD 超过这么多时名次还会大变，只抽取界面上要显示的 DISPLAY_TOP_N 份
 
 # ---------- Embedding（本机计算，不用百炼）----------

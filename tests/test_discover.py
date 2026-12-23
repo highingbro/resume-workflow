@@ -230,7 +230,8 @@ def test_rejected_key_stops_the_llm_step(aconn, world, llm):
 
 def test_quota_guard_stops_before_calling(aconn, world, llm):
     aconn.execute("insert into llm_usage (step, model, prompt_tokens, completion_tokens, ok) "
-                  "values ('extract', 'fake-model', 96000, 0, true)")
+                  "values ('extract', 'fake-model', %s, 0, true)",
+                  (discover.config.LLM_TOKEN_CAP - discover.config.LLM_TOKEN_MARGIN + 1,))
     funnel, _ = run_as_discover(aconn)
     assert funnel["6_stopped_quota"] == 1 and llm["asked"] == []
 
