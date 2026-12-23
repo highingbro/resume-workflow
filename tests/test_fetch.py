@@ -6,7 +6,7 @@ import json
 import pytest
 
 from workflow.jd import fetch as job_pages
-from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError
+from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, JobRefusedForNow
 
 UUID = "0a1b2c3d-1111-2222-3333-444455556666"
 LONG = "We build data pipelines in Python and SQL. " * 20
@@ -112,8 +112,8 @@ def test_check_keeps_a_jd_that_only_mentions_closing():
 
 
 class FakeResponse:
-    def __init__(self, status, data=None):
-        self.status_code, self._data = status, data
+    def __init__(self, status, data=None, headers=None):
+        self.status_code, self._data, self.headers = status, data, headers or {}
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -126,12 +126,33 @@ class FakeResponse:
 WORKDAY = "https://acme.wd5.myworkdayjobs.com/Campus/job/Boston/Data-Intern_JR12345"
 
 
-@pytest.mark.parametrize("status, error", [(429, JobBlocked), (403, JobBlocked), (404, JobGone), (500, JobPageError)])
+@pytest.mark.parametrize("status, error", [(429, JobRefusedForNow), (403, JobBlocked), (404, JobGone), (500, JobPageError)])
 def test_fetch_reports_restriction_removal_or_failure(monkeypatch, status, error):
     monkeypatch.setattr(job_pages.requests, "get", lambda *a, **k: FakeResponse(status))
     with pytest.raises(error) as caught:
         job_pages.fetch(WORKDAY, "Data Intern")
     assert caught.type is error
+
+
+def test_human_check_is_not_retried_and_the_server_group_rests(monkeypatch):
+    calls = []
+    monkeypatch.setattr(job_pages.requests, "get", lambda url, **k: calls.append(url) or FakeResponse(
+        429, headers={"Cf-Mitigated": "challenge"}))
+    for company in "abcdefgh":                               # 同一组服务器上的不同公司
+        with pytest.raises(JobRefusedForNow, match="人机验证"):
+            job_pages.fetch(WORKDAY.replace("acme", company), "Data Intern")
+    assert len(calls) == job_pages.net.CHALLENGE_LIMIT       # 每个只请求一次，连续 5 次后不再请求
+    assert not job_pages.net.resting(WORKDAY.replace("wd5", "wd1"))
+
+
+def test_a_normal_reply_resets_the_challenge_count(monkeypatch):
+    replies = [FakeResponse(429, headers={"Cf-Mitigated": "challenge"})] * 4 + [FakeResponse(404)] \
+        + [FakeResponse(429, headers={"Cf-Mitigated": "challenge"})] * 4
+    monkeypatch.setattr(job_pages.requests, "get", lambda *a, **k: replies.pop(0))
+    while replies:
+        with pytest.raises((JobRefusedForNow, JobGone)):
+            job_pages.fetch(WORKDAY, "Data Intern")
+    assert not job_pages.net.resting(WORKDAY)
 
 
 def test_fetch_without_public_api_is_left_for_local_fetch(monkeypatch):

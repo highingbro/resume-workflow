@@ -15,27 +15,9 @@ from __future__ import annotations
 
 import re
 
-import requests
-
-from workflow import net
 from workflow.jd import fetch
 from workflow.jd.clean import html_to_text
-from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError
-
-
-def from_endpoint(endpoint: str) -> JobPage:
-    """和 fetch.fetch_api 的状态码处理一致，只是接口地址由调用方给出。"""
-    try:
-        response = net.get(endpoint, headers=fetch._HEADERS, timeout=fetch.TIMEOUT_SECONDS)
-        if response.status_code in (404, 410):
-            raise JobGone("职位已下线")
-        if response.status_code in (401, 403, 429):
-            raise JobBlocked(f"网站限制了访问（{response.status_code}）")
-        response.raise_for_status()
-        return fetch.parse_api(endpoint, response.json())
-    except (requests.RequestException, ValueError) as exc:
-        raise JobPageError(f"接口没有返回职位（{type(exc).__name__}）") from exc
-
+from workflow.jd.fetch import JobGone, JobPage, JobPageError
 
 # 「一直招到招满为止」说的是还在招；_GONE 会把里面的 position is filled 当成已关闭
 _UNTIL_FILLED = re.compile(r"\b(?:until|once|when|after|if)\b[^.\n]{0,80}\b(?:filled|closed|removed)\b", re.I)
@@ -59,7 +41,7 @@ def get_jd(url: str, title: str, jd_html: str | None = None, jd_endpoint: str | 
     if jd_html:
         page = JobPage(title, fetch.tidy(html_to_text(jd_html)), "api")
     elif jd_endpoint:
-        page = from_endpoint(jd_endpoint)
+        page = fetch.read_api(jd_endpoint)
     else:
         page = fetch.fetch_api(fetch.clean_job_url(url))
         if page is None:
