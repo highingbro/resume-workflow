@@ -1,6 +1,7 @@
 """所有公开接口共用的 GET 请求（§6「失败处理」）。
 
-- 同一个 host 两次请求的间隔不小于 MIN_INTERVAL；
+- 同一个 host 两次请求的间隔不小于 MIN_INTERVAL；Workday 每家公司一个子域名，但几百家共用一组服务器（wd1、wd5…），
+  按服务器组算：2026-12-22 从 Actions 读，大的服务器组只成功 0–25%，小的几乎全部成功；
 - 429 按 Retry-After 等待（最多 60 秒），超时、连接错误和 5xx 退避后重试；都只重试 MAX_RETRIES 次；
 - 重试后仍是 429 或 5xx 时把响应原样返回，由调用方决定怎么记；连接问题则抛出原来的异常。
 """
@@ -23,7 +24,12 @@ _last_request: dict[str, float] = {}
 _lock = threading.Lock()
 
 
+def _limit_key(host: str) -> str:
+    return host.split(".", 1)[1] if host.endswith(".myworkdayjobs.com") and host.count(".") == 3 else host
+
+
 def _wait_for_host(host: str) -> None:
+    host = _limit_key(host)
     with _lock:
         last = _last_request.get(host)
         if last is not None:

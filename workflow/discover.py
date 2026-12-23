@@ -244,9 +244,11 @@ def read_jds(conn: psycopg.Connection, by_id: dict[int, Group], deadline: float,
             mark_gone(conn, job_id)
             funnel[f"3_gone_{platform}"] += 1
             continue
-        except JobPageError:
+        except JobPageError as exc:
             conn.execute("update jobs set status = 'needs_local_fetch' where id = %s", (job_id,))
             funnel[f"3_needs_local_fetch_{platform}"] += 1
+            if platform != "other":                     # 有接口却没读到：记下原因（状态码或错误类型），看是不是被限流
+                errors[f"jd_{platform}: {exc}"] += 1
             continue
         except Exception as exc:  # noqa: BLE001  单个岗位的意外错误不该停掉整次运行
             conn.execute("update jobs set status = 'needs_local_fetch' where id = %s", (job_id,))
