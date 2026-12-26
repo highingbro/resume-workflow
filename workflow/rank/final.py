@@ -1,11 +1,12 @@
 """漏斗第 7 阶段：最终打分和匹配理由（§8）。只处理有 LLM 抽取结果的岗位，不调 LLM。
 
-    分数 = 0.4 × 必备覆盖 + 0.1 × 加分覆盖 + 0.4 × 语义相似 + 0.1 × 新鲜度
+    分数 = 0.35 × 必备覆盖 + 0.1 × 加分覆盖 + 0.35 × 语义相似 + 0.2 × 新鲜度
 
 - 必备、加分按「要求」计数：[["Python", "Java"], ["SQL"]] 是两项要求，第一项会其中一个就算满足；
 - JD 没写必备技能时，用粗排的技能覆盖代替；没写加分技能时，加分覆盖等于必备覆盖，不奖也不罚；
 - 语义相似用和粗排一样的拉伸，新鲜度 = exp(-发布天数 / τ)。
 
+新鲜度原设计是 0.1、τ = 14 天，2026-12-26 按我的要求加重：原来前 10 名里 6 个发布超过两个月。
 权重是初值，不是实测结果；标注够了换成逻辑回归，这个公式留作对比的基线（§15）。
 理由里的经历只存卡片编号：云端角色读不到卡片正文，由界面去查。
 """
@@ -23,7 +24,7 @@ from psycopg.types.json import Jsonb
 from workflow import config
 from workflow.rank import rough
 
-W_MUST, W_NICE, W_SEM, W_RECENCY = 0.4, 0.1, 0.4, 0.1
+W_MUST, W_NICE, W_SEM, W_RECENCY = 0.35, 0.1, 0.35, 0.2
 
 _ROWS = """
 select j.id, j.jd_hash, j.features, coalesce(j.date_posted, j.first_seen_at),

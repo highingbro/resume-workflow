@@ -55,6 +55,7 @@ def record_failure(conn: psycopg.Connection, job_id: int, attempts: int, exc: Jo
 def run(conn: psycopg.Connection, deadline: float, limit: int | None = None) -> Counter:
     funnel: Counter = Counter()
     criteria = settings.load(conn)
+    discover.drop_old(conn, funnel)
     rows = conn.execute(_PENDING, (config.LOCAL_FETCH_ATTEMPTS, config.LOCAL_FETCH_GAP_HOURS, limit)).fetchall()
     funnel["pending"] = len(rows)
     tried = {job_id: attempts for job_id, _, _, attempts in rows}
