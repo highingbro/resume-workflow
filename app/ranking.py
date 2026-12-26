@@ -10,7 +10,7 @@ from workflow.rag import cards
 from workflow.rank import final
 
 FLAGS = {"graduation_unclear": "毕业时间写得不清楚", "graduation": "毕业时间不符", "phd_only": "只招博士",
-         "year_level": "只招低年级", "term": "学期不符", "term_not_remote": "这个学期只考虑远程，岗位不是远程"}
+         "year_level": "只招本科某个年级", "bachelor_only": "只写了招在读本科生，硕士能不能投要确认", "term": "学期不符", "term_not_remote": "这个学期只考虑远程，岗位不是远程"}
 
 _JOBS = """
 select id, company, company_norm, title, platform, url, locations, date_posted, score, rough_score, features, reasons, jd_hash,

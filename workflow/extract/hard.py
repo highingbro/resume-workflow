@@ -5,8 +5,9 @@
 
 - 毕业时间：解析「graduating between X and Y」「graduation date by X」「X or later」「class of YYYY」等窗口，
   用户的毕业年月落在所有窗口之外才过滤；提到了毕业时间却解析不出窗口的，保留并标记。
-- 学位：写明只招 PhD（pursuing a PhD、PhD students only），且全文没提 Master 才过滤；只招本科的不过滤。
-- 年级：写明只招大一、大二的才过滤；「更希望大二、大三」这类偏好不算。
+- 学位：写明只招 PhD（pursuing a PhD、PhD students only），且全文没提 Master 才过滤。
+- 年级：写明只招大一、大二的过滤；要求是本科某个年级（如 rising senior）、全文没提研究生的也过滤。
+  「更希望大二、大三」这类偏好不算。只写了在读本科、没写年级的保留并标记：不少公司只是习惯这么写，硕士也收。
 - 学期：只在汇总表没给出学期时（N/A 或来自公司接口）才看 JD；毕业时间句子里的学期不算。
 
 查的是全文（clean.rule_text），不是发给 LLM 的那部分：有公司把招哪个学期写在公司介绍段里。
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from workflow.filters import is_remote, region
 from workflow.settings import JobCriteria
 
-RULES_VERSION = "3"     # 规则改了就加 1，已检查过的岗位会按新规则重查
+RULES_VERSION = "5"     # 规则改了就加 1，已检查过的岗位会按新规则重查
 
 
 def check_version(criteria: JobCriteria) -> str:
@@ -155,12 +156,14 @@ _NEEDS_HEADING = re.compile(r"^\W*(?=.{0,60}$).*\b(?:qualifications?|requirement
 _SOFT_HEADING = re.compile(r"\b(?:preferred|desired|nice\s+to\s+have|bonus)\b", re.I)
 
 
+def _only_preferred(text: str, position: int) -> bool:
+    """这个位置上方最近的要求类小标题，是不是 Preferred Qualifications 这一类。"""
+    headings = [h[0] for h in _NEEDS_HEADING.finditer(text, 0, position)]
+    return bool(headings and _SOFT_HEADING.search(headings[-1]))
+
+
 def _requires_phd(text: str) -> bool:
-    for found in _PHD_REQUIRED.finditer(text):
-        headings = [h[0] for h in _NEEDS_HEADING.finditer(text, 0, found.start())]
-        if not (headings and _SOFT_HEADING.search(headings[-1])):
-            return True
-    return False
+    return any(not _only_preferred(text, found.start()) for found in _PHD_REQUIRED.finditer(text))
 
 
 def degree_reason(text: str, title: str = "") -> str | None:
@@ -180,8 +183,45 @@ _LOWER_YEARS_ONLY = re.compile(
     r"second[- ]year))?\s+(?:undergraduate\s+)?(?:students?\s+)?only\b", re.I)
 
 
-def year_level_reason(text: str) -> str | None:
-    return "year_level" if _LOWER_YEARS_ONLY.search(text) else None
+_YEAR = r"(?:sophomores?|juniors?|seniors?)"
+_STAFF = r"(?!\s+(?:[\w-]+\s+)?(?:engineer|developer|analyst|scientist|staff|team|leader|manag|level\b|colleague|member|consultant))"
+_CLASS_YEAR = re.compile(
+    rf"\b(?:rising|college|university|undergraduate|incoming)\s+(?:college\s+)?{_YEAR}\b"
+    rf"|\b{_YEAR}(?:\s*(?:,|/|or|and|,\s*or|,\s*and)\s*(?:an?\s+)?(?:rising\s+)?{_YEAR})+\b{_STAFF}"
+    rf"|\b(?:junior|senior|sophomore)[- ](?:year|standing|status|level\s+student)\b"
+    rf"|\bmust\s+be\s+(?:an?\s+)?(?:current\s+)?{_YEAR}\b{_STAFF}", re.I)
+_BACHELOR = re.compile(
+    r"\b(?:pursuing|enrolled|working\s+towards?|completing|candidate|attending|student)\b[^\n]{0,80}?"
+    r"\b(?:bachelor|undergraduate|b\.?s\.?\b|b\.?a\.?\b)|\bundergraduate\s+students?\b", re.I)
+# 提到这些就说明不只招本科生
+_BEYOND_BACHELOR = re.compile(
+    r"\bmaster|\bm\.?s\.?c?\b(?!\s+(?:office|excel|word|sql|teams|project))|\bm\.?eng\b|\bmba\b|\bph\.?\s?d|\bdoctora"
+    r"|(?<!recent )(?<!new )\bgraduate[-\s]+(?:student|degree|program|level|school|stud|standing)|\bgraduate\s+(?:or|and|/)\s*undergraduate"
+    r"|\bundergraduate\s+students\s+must\b"
+    r"|\bundergraduate\s*(?:/|,|or|and)\s*(?:a\s+)?graduate|\bgrad\s+students?|\badvanced\s+degree|\bpost-?graduate"
+    r"|\b(?:or|and)\s+(?:higher|above|beyond|greater)\b|\bbachelor\S*\s+or\s+better|\ball\s+(?:degree\s+)?levels", re.I)
+# 这一句只是偏好，或者说的是最低要求、也收应届毕业生：硕士可能也行，不过滤，只标记
+_WISH = re.compile(r"\bdesired|\b(?:recent|new)\s+(?:college\s+)?grad|\bor\s+graduates?\b|\bor\s+graduated\b"
+                   r"|\bcompleted\s+(?:at\s+least\s+)?(?:their\s+|the\s+|your\s+|an?\s+)?(?:sophomore|junior)|\bprefer|\bideal|\bwelcome|\bencourag|\ba\s+plus\b|\bpriorit|\btypically|\bsuch\s+as\b", re.I)
+
+
+def _line(text: str, found: re.Match) -> str:
+    end = text.find("\n", found.end())
+    return text[text.rfind("\n", 0, found.start()) + 1:end if end >= 0 else len(text)]
+
+
+def undergraduate_only(text: str, title: str = "") -> str | None:
+    """'year'：要求是本科某个年级，或职位名写明招本科生；'bachelor'：只写了在读本科；None：提到了研究生，或没写学历。"""
+    if _BEYOND_BACHELOR.search(f"{title}\n{text}"):
+        return None
+    years = [y for y in _CLASS_YEAR.finditer(text) if not re.search(r"\$\s?\d", _line(text, y))]     # 各年级的工资不是要求
+    if _CLASS_YEAR.search(title) or re.search(r"\bundergrad", title, re.I) or any(not _WISH.search(_line(text, y)) and not _only_preferred(text, y.start()) for y in years):
+        return "year"
+    return "bachelor" if years or _BACHELOR.search(text) else None
+
+
+def year_level_reason(text: str, title: str = "") -> str | None:
+    return "year_level" if _LOWER_YEARS_ONLY.search(text) or undergraduate_only(text, title) == "year" else None
 
 
 # ---------- 学期 ----------
@@ -232,9 +272,10 @@ def check(text: str, listing_terms: list[str], locations: list[str], criteria: J
     for reason in (
         grad_reason,
         degree_reason(text, title),
-        year_level_reason(text),
+        year_level_reason(text, title),
         None if known_terms else term_reason(text, locations, criteria, title),   # 汇总表给了学期就以它为准
     ):
         if reason:
             return RuleResult(reason)
-    return RuleResult(None, ["graduation_unclear"] if grad_unclear else [])
+    flags = {"graduation_unclear": grad_unclear, "bachelor_only": undergraduate_only(text, title) == "bachelor"}
+    return RuleResult(None, [name for name, on in flags.items() if on])

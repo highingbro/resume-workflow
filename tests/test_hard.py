@@ -109,6 +109,11 @@ def test_phd_mentions_that_keep_the_job(text):
     "This program is only open to first-year and second-year students.",
     "Freshmen and sophomores only.",
     "Applicants must be a sophomore at an accredited university.",
+    # 要求是本科某个年级，全文没提研究生
+    "Must be a Junior, or Senior in college, with at least 6 months until graduation.",
+    "- A rising junior or senior in a bachelor's degree program",
+    "This internship is designed for rising college seniors.",
+    "Junior or senior standing in a 4-year degree program.",
 ])
 def test_lower_years_only_is_filtered(text):
     assert check(text).reason == "year_level"
@@ -122,6 +127,38 @@ def test_lower_years_only_is_filtered(text):
 ])
 def test_year_mentions_that_keep_the_job(text):
     assert check(text).reason is None
+
+
+@pytest.mark.parametrize("text", [
+    "Junior, senior, or graduate standing in an engineering program.",
+    "Undergraduate (Junior/Senior) or Graduate\u00a0student",
+    "Undergraduate students must have junior or senior standing.",
+    "Rising seniors.\nAlso open to Master's students.",
+    "Work with a senior engineer and junior analysts across the team.",
+    "Pursuing a Bachelor's degree or higher in Computer Science.",
+    "You will report to the Senior Manager. Must be a senior engineer's right hand.",
+])
+def test_open_to_graduate_students(text):
+    result = check(text)
+    assert result.reason is None and "bachelor_only" not in result.flags
+
+
+@pytest.mark.parametrize("text", [
+    "Currently pursuing a Bachelor's degree in Computer Science.",
+    "Rising junior and senior students preferred.",
+    "Preferred Qualifications\n- Rising senior",
+    "Rising senior or recent graduate in Computer Science.",
+    "Must have completed junior year of a Bachelor's program.",
+])
+def test_bachelor_wording_is_kept_and_flagged(text):
+    result = check(text)
+    assert result.reason is None and "bachelor_only" in result.flags
+
+
+def test_class_year_in_the_title():
+    assert check("Strong Python skills.", title="Undergraduate Research Assistant Intern").reason == "year_level"
+    assert check("Currently a senior-year undergraduate (or graduate student).", title="Undergraduate Intern").reason is None
+    assert check("Strong Python skills.", title="Software Engineer Intern - Rising Senior Undergraduate").reason == "year_level"
 
 
 # ---------- 学期 ----------
