@@ -23,6 +23,14 @@ select j.id, j.company, j.title, l.label from labels l join jobs j on j.id = l.j
 where j.user_status <> 'manual_applied' order by l.labeled_at desc limit 10
 """
 
+# JD 框和左边的匹配理由一样高，JD 更长时才出现滚动条。JD 脱离文档流，这一行的高度就只由左边决定；
+# 左边很短（没抽取到要求）或窗口太窄、两栏上下排时，至少留 JD_MIN_HEIGHT。
+JD_MIN_HEIGHT = 360
+_STYLE = f"""<style>
+[data-testid="stColumn"]:has([class*="st-key-jd-"]) {{ position: relative; min-height: {JD_MIN_HEIGHT}px; }}
+[class*="st-key-jd-"] {{ position: absolute; inset: 0; overflow-y: auto; }}
+</style>"""
+
 conn = common.connection()
 
 
@@ -90,10 +98,11 @@ def show(job: dict, jd: str, titles: dict[str, str], applied: tracker_bridge.App
             reasons, text = st.columns(2)
             with reasons:
                 why(job, titles)
-            with text.container(height=360):
+            with text.container(border=True, key=f"jd-{job['id']}"):
                 st.text(jd)
 
 
+st.html(_STYLE)
 st.title("今日排名")
 top = st.columns([1, 3], vertical_alignment="bottom")
 shown = top[0].number_input("显示几个", 1, 50, config.DISPLAY_TOP_N)
