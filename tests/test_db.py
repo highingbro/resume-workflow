@@ -168,7 +168,7 @@ def test_discover_role_can_run_discovery(conn):
                      "values ('extract', %s, %s, 'm', 100, true)", (job, run_id))
         conn.execute("update discovery_runs set finished_at = now(), funnel = '{\"listed\": 1}' where id = %s",
                      (run_id,))
-        assert conn.execute("select id, skills, embedding from experience_items").fetchall()
+        assert conn.execute("select id, kind, skills, embedding from experience_items").fetchall()
         assert conn.execute("select value from settings").fetchall()
         assert conn.execute("select count(*) from model_versions").fetchone()[0] == 0
 

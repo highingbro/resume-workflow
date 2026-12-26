@@ -146,6 +146,16 @@ def test_changing_cards_changes_scores(conn, fake_model):
     assert scores(conn)["J1"] > before
 
 
+def test_course_cards_count_less(conn, fake_model):
+    add_job(conn, 1, "Write Python services all day long", ["Python", "Go"])
+    cards.save(conn, [card()])
+    rank(conn)
+    full = scores(conn)["J1"]
+    cards.save(conn, [card(kind="course")])
+    rank(conn)
+    assert scores(conn)["J1"] == pytest.approx(0.5 * 0.5 / 4 + 0.5 * 1) and full == pytest.approx(0.5 * 1 / 4 + 0.5)
+
+
 def test_empty_library_scores_nothing(conn, fake_model):
     add_job(conn, 1, "Write Python services all day long", ["Python"])
     assert rough.score(conn, Counter()) is False and scores(conn) == {}

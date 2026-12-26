@@ -3,6 +3,7 @@
     分数 = 0.35 × 必备覆盖 + 0.1 × 加分覆盖 + 0.35 × 语义相似 + 0.2 × 新鲜度
 
 - 必备、加分按「要求」计数：[["Python", "Java"], ["SQL"]] 是两项要求，第一项会其中一个就算满足；
+- 只在课程里用过的技能按 config.COURSE_WEIGHT 算，界面上仍然算满足，只是分数低；
 - JD 没写必备技能时，用粗排的技能覆盖代替；没写加分技能时，加分覆盖等于必备覆盖，不奖也不罚；
 - 语义相似用和粗排一样的拉伸，新鲜度 = exp(-发布天数 / τ)。
 
@@ -47,23 +48,26 @@ order by c.jd_hash, avg(1 - (c.embedding <=> e.embedding)) desc, e.id
 
 
 def explain(groups: list[list[str]], evidence: dict[str, str], cards: dict[str, list[str]],
-            closest: list[str]) -> list[dict]:
-    """每项要求一条：命中了哪些技能、JD 原句、对应的经历。有几张卡片都有这个技能时，取和这份 JD 最像的一张。"""
+            closest: list[str], courses: frozenset[str] = frozenset()) -> list[dict]:
+    """每项要求一条：命中了哪些技能、JD 原句、对应的经历、算多少分。
+    有几张卡片都有这个技能时，先取不是课程的，再取和这份 JD 最像的一张。"""
     order = {card: i for i, card in enumerate(closest)}
     result = []
     for group in groups:
         hits = [skill for skill in group if skill in cards]
-        proof = min((c for skill in hits for c in cards[skill]), key=lambda c: order.get(c, len(order)), default=None)
+        proof = min((c for skill in hits for c in cards[skill]), key=lambda c: (c in courses, order.get(c, len(order))),
+                    default=None)
         sentence = next((evidence[s] for s in hits + group if s in evidence), "")
-        result.append({"skills": group, "hits": hits, "sentence": sentence, "card": proof})
+        result.append({"skills": group, "hits": hits, "sentence": sentence, "card": proof,
+                       "weight": 0 if proof is None else config.COURSE_WEIGHT if proof in courses else 1})
     return result
 
 
 def features(must: list[dict], nice: list[dict], known: dict, posted: datetime, now: datetime) -> dict:
     met, wanted = sum(bool(r["hits"]) for r in must), len(must)
     fallback = known.get("skill_hits", 0) / (known.get("skill_total", 0) + rough.COVERAGE_PRIOR)
-    must_cov = met / wanted if wanted else fallback
-    nice_cov = sum(bool(r["hits"]) for r in nice) / len(nice) if nice else must_cov
+    must_cov = sum(r["weight"] for r in must) / wanted if wanted else fallback
+    nice_cov = sum(r["weight"] for r in nice) / len(nice) if nice else must_cov
     days = max(0.0, (now - posted).total_seconds() / 86400)
     return {"must_met": met, "must_total": wanted, "must_cov": round(must_cov, 4), "nice_cov": round(nice_cov, 4),
             "missing_must": wanted - met, "recency": round(math.exp(-days / config.RECENCY_TAU_DAYS), 4)}
@@ -82,6 +86,7 @@ def score(conn: psycopg.Connection, funnel: Counter) -> None:
     if not rows:
         return
     cards: dict[str, list[str]] = {}
+    courses = frozenset(r[0] for r in conn.execute("select id from experience_items where kind = 'course'"))
     for card, skills in conn.execute("select id, skills from experience_items order by id"):
         for skill in skills:
             cards.setdefault(skill, []).append(card)
@@ -92,8 +97,8 @@ def score(conn: psycopg.Connection, funnel: Counter) -> None:
     updates = []
     for job_id, jd_hash, known, posted, must_have, nice_to_have, direction, evidence in rows:
         near = closest.get(jd_hash, [])
-        must = explain(must_have, evidence or {}, cards, near)
-        nice = explain(nice_to_have, evidence or {}, cards, near)
+        must = explain(must_have, evidence or {}, cards, near, courses)
+        nice = explain(nice_to_have, evidence or {}, cards, near, courses)
         new = {**features(must, nice, known, posted, now), "direction": direction}
         updates.append((hand_weighted({**known, **new}), Jsonb(new),
                         Jsonb({"must": must, "nice": nice, "closest": near[0] if near else None}), job_id))
