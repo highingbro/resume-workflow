@@ -9,6 +9,9 @@
 - 拉伸：bge 模型给出的相似度挤在 0.50–0.67，标准差只有技能覆盖的九分之一，直接加权等于不起作用。
 features 里存的是没拉伸的 sem_sim，训练排序模型时会自己标准化。
 
+课程卡片打折（config.COURSE_WEIGHT）：只在课程里用过的技能算半个命中，和课程卡片的相似度超出 SEM_LOW 的部分减半。
+不打折时课程作业和实习一样重，前 30 名里 17 个是 ML 和研究岗位（2026-12-26 实测，打折后 5 个）。
+
 分数在数据库里用一条 SQL 算完：云端角色读不到卡片正文，也不用把几万个向量传来传去；改了卡片，全部岗位跟着更新。
 """
 
@@ -19,6 +22,7 @@ from collections import Counter
 
 import psycopg
 
+from workflow import config
 from workflow.jd.clean import NEEDS
 from workflow.rag import embed
 
@@ -39,19 +43,22 @@ order by d.fetched_at desc
 
 _SCORE = """
 with me as (
-  select array(select distinct unnest(skills) from experience_items) as skills
+  select skill, max(case when kind = 'course' then %(course)s::float8 else 1 end) as weight
+  from experience_items cross join unnest(skills) as skill group by skill
 ), sem as (
   select jd_hash, avg(best) as sem from (
-    select c.jd_hash, max(1 - (c.embedding <=> e.embedding)) as best
-    from jd_chunks c cross join experience_items e
+    select c.jd_hash, max(case when e.kind = 'course' and s.sim > %(low)s
+                               then %(low)s + (s.sim - %(low)s) * %(course)s::float8 else s.sim end) as best
+    from jd_chunks c cross join experience_items e cross join lateral (select 1 - (c.embedding <=> e.embedding) as sim) s
     where c.embedding is not null and e.embedding is not null
     group by c.jd_hash, c.idx) per_chunk
   group by jd_hash
 ), counted as (
   select j.id, sem.sem,
     (select count(*) from jsonb_array_elements_text(j.features->'rule_skills')) as total,
-    (select count(*) from jsonb_array_elements_text(j.features->'rule_skills') s where s = any(me.skills)) as hits
-  from jobs j cross join me left join sem on sem.jd_hash = j.jd_hash
+    (select coalesce(sum(me.weight), 0) from jsonb_array_elements_text(j.features->'rule_skills') s
+     join me on me.skill = s) as hits
+  from jobs j left join sem on sem.jd_hash = j.jd_hash
   where j.jd_hash is not null and j.is_active and j.status <> 'filtered_out' and j.features ? 'rule_skills'
 ), scored as (
   select id, sem, total, hits, hits::float / (total + %(prior)s) as coverage,
@@ -107,5 +114,5 @@ def score(conn: psycopg.Connection, funnel: Counter) -> bool:
         funnel["5_skipped_no_cards"] = 1
         return False
     funnel["5_scores_changed"] = conn.execute(
-        _SCORE, {"prior": COVERAGE_PRIOR, "low": SEM_LOW, "high": SEM_HIGH}).rowcount
+        _SCORE, {"prior": COVERAGE_PRIOR, "low": SEM_LOW, "high": SEM_HIGH, "course": config.COURSE_WEIGHT}).rowcount
     return True

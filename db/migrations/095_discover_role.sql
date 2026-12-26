@@ -13,7 +13,7 @@ grant usage on schema public to discover_role;
 
 grant select, insert, update on jobs, jd_documents, jd_chunks, jd_extractions,
   target_companies, discovery_runs, llm_usage to discover_role;
-grant select (id, skills, embedding) on experience_items to discover_role;
+grant select (id, kind, skills, embedding) on experience_items to discover_role;
 grant select on model_versions, settings to discover_role;
 
 do $$

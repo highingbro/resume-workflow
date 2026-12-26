@@ -60,7 +60,7 @@ def test_score_and_reasons(db_conn):
     assert features["rule_skills"] == ["Python"]                            # 前面阶段的特征还在
     first, second = reasons["must"]
     assert first["hits"] == ["SQL"] and first["card"] == "F01"
-    assert second == {"skills": ["Rust"], "hits": [], "sentence": "Rust required.", "card": None}
+    assert second == {"skills": ["Rust"], "hits": [], "sentence": "Rust required.", "card": None, "weight": 0}
 
 
 def test_missing_requirements_neither_reward_nor_punish(db_conn):
@@ -74,6 +74,17 @@ def test_proof_is_the_card_closest_to_the_jd():
     cards = {"Python": ["F01", "F02", "S01"]}
     assert final.explain([["Python"]], {}, cards, ["F09", "F02", "F01"])[0]["card"] == "F02"
     assert final.explain([["Python"]], {}, {"Python": ["S01"]}, ["F09"])[0]["card"] == "S01"
+
+
+def test_course_only_skills_count_less(db_conn):
+    db_conn.execute("insert into experience_items (id, kind, title, statement, skills, content_hash) "
+                    "values ('F02', 'course', 'Homework', 'Trained it.', '{PyTorch,Python}', 'y')")
+    a = add_job(db_conn, 1, must=[["PyTorch"], ["Python"]], nice=[["PyTorch"]])
+    final.score(db_conn, Counter())
+    features, reasons = job(db_conn, a, "features, reasons")
+    assert (features["must_cov"], features["nice_cov"]) == (0.75, 0.5)
+    assert (features["must_met"], features["missing_must"]) == (2, 0)                # 界面上仍然算满足
+    assert [(r["card"], r["weight"]) for r in reasons["must"]] == [("F02", 0.5), ("F01", 1)]   # Python 用项目那张作证据
 
 
 def test_decided_and_closed_jobs_keep_their_score(db_conn):

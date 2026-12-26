@@ -51,6 +51,8 @@ def requirement(row: dict, titles: dict[str, str]) -> str:
     line = f"{'✅' if row['hits'] else '❌'} {names}"
     if row["card"]:
         line += f" ← {row['card']} {plain(titles.get(row['card'], '（卡片已删除）'))}"
+    if 0 < row.get("weight", 1) < 1:
+        line += "（只在课程里用过，分数打折）"
     return line + (f"  \n:gray[{plain(row['sentence'].lstrip('-•* '))}]" if row["sentence"] else "")
 
 

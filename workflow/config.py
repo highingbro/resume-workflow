@@ -58,6 +58,7 @@ LOCAL_FETCH_BUDGET_MIN = 15    # 单次本机补抓的时间上限
 LOCAL_FETCH_ATTEMPTS = 3       # 一个岗位最多补抓几次；用完后只能手动粘贴 JD
 LOCAL_FETCH_GAP_HOURS = 12     # 两次补抓至少间隔这么久：每次打开界面都会补抓，网站故障当天多半好不了
 MAX_JD_CHARS = 8_000           # 认不出段落标题时，保留全文的截断长度
+COURSE_WEIGHT = 0.5            # 课程卡片打的折扣：只在课程里用过的技能、只和课程像的职责，都按这个比例算
 MAX_AGE_DAYS = 60              # 发布超过这么多天的岗位不看：不读 JD、不抽取、不显示。手动添加的除外
 RECENCY_TAU_DAYS = 30          # recency = exp(-发布天数 / τ)：刚发布 1，一个月 0.37，两个月 0.14
 ROUGH_RECENCY_WEIGHT = 0.2     # 选哪些 JD 去抽取时新鲜度占的比重，其余是粗排分
