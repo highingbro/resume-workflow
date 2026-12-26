@@ -23,7 +23,11 @@ def posting(**kw):
     ("Arlington County, Arlington, VA", "us"), ("California", "us"), ("Remote - US", "us"),
     ("Toronto, ON, Canada", "non_us"), ("Toronto, ON", "non_us"), ("London, UK", "non_us"),
     ("Remote in Canada", "non_us"), ("Dubai - United Arab Emirates", "non_us"), ("Singapore", "non_us"),
-    ("Remote (Canada)", "non_us"), ("Remote", "unknown"), ("London", "unknown"), ("Hybrid", "unknown"),
+    ("Remote (Canada)", "non_us"), ("Remote", "unknown"), ("Hybrid", "unknown"),
+    ("London", "non_us"), ("FI Tampere", "non_us"), ("Hybrid Paris", "non_us"), ("PL-Warsaw-Lixa C", "non_us"),
+    ("Madrid, ESP", "non_us"), ("Auckland, NZ", "non_us"), ("Remote in Slovenia", "non_us"), ("Remote in Holy See (Vatican City State)", "non_us"), ("Europe", "non_us"),
+    ("Paris, TX", "us"), ("Berlin, CT", "us"), ("Dublin, Ohio", "us"), ("Jersey City, NJ", "us"), ("Remote, New Jersey", "us"),
+    ("Santa Clara", "unknown"), ("Los Angeles - Greater Area", "unknown"), ("London or US", "unknown"), ("Remote - PT", "unknown"),
 ])
 def test_region(location, expected):
     assert filters.region(location) == expected
@@ -52,7 +56,8 @@ def test_region(location, expected):
     ({"terms": ["Spring 2027"], "locations": ["Remote in Canada"]}, "meta:term_not_remote"),
     ({"locations": ["London, UK", "Toronto, ON, Canada"]}, "meta:outside_us"),
     ({"locations": ["London, UK", "NYC"]}, None),
-    ({"locations": ["London"]}, None),
+    ({"locations": ["Berlin"]}, "meta:outside_us"),
+    ({"locations": ["Berlin", "Austin"]}, None),                      # Austin 没写州，信息不明，保留
     ({"locations": []}, None),
 ])
 def test_meta_reason(kw, reason):

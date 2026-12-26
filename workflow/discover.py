@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -35,7 +36,7 @@ from workflow.filters import meta_reason
 from workflow.jd.acquire import get_jd
 from workflow.jd.clean import clean_jd, rule_text
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
-from workflow.rank import final, rough
+from workflow.rank import direction, final, rough
 from workflow.settings import JobCriteria
 from workflow.sources import ashby, greenhouse, simplify, targets
 from workflow.sources.base import Posting
@@ -324,8 +325,9 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
     """保证粗排前 LLM_TOP_K 名、还没标注的岗位都有抽取结果，缺的才调 LLM。同一公司最多占 MAX_PER_COMPANY 名，
     手动添加的排在最前，之前没抽取成的会补上。
 
-    这里的名次是粗排分加上新鲜度：只在最终分里算时间的话，新岗位进不了前几名，根本没有机会打分。
-    rough_score 本身不含时间，只表示匹配程度。
+    这里的名次是（粗排分 + 新鲜度）× 方向权重，抽取过的用准确的方向，没抽取的按职位名猜。
+    新鲜度和方向只在最终分里算的话，新岗位和想投的方向进不了前几名，根本没有机会打分。
+    rough_score 本身不含这两项，只表示匹配程度。
 
     只看前几名，不往下抽：没有新岗位进前几名，重复运行就不花额度。
     还有大量 JD 没读时（第一次全量要分几次），名次会大变，只抽界面上要显示的那几份。
@@ -333,11 +335,21 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
     unread = conn.execute("select count(*) from jobs where status = 'new' and jd_hash is null and is_active").fetchone()[0]
     limit = config.LLM_TOP_K if unread <= config.UNREAD_BACKLOG else min(config.LLM_TOP_K, config.DISPLAY_TOP_N)
     ranked = conn.cursor(row_factory=dict_row).execute(
-        "select id, company_norm, jd_hash, 'manual' = any(sources) as manual from jobs "
-        "where status in ('new', 'scored') and is_active and user_status = 'none' and rough_score is not null "
-        "order by manual desc, (1 - %(w)s::float8) * rough_score + %(w)s::float8 * exp(-least(3650, greatest(0, "
-        "extract(epoch from now() - coalesce(date_posted, first_seen_at))::float8 / 86400)) / %(tau)s::float8) desc, first_seen_at, id",
-        {"w": config.ROUGH_RECENCY_WEIGHT, "tau": config.RECENCY_TAU_DAYS})
+        "select j.id, j.company_norm, j.jd_hash, 'manual' = any(j.sources) as manual, j.title, j.rough_score, "
+        "coalesce(j.features->'rule_skills', '[]') as skills, x.direction, greatest(0, "
+        "extract(epoch from now() - coalesce(j.date_posted, j.first_seen_at))::float8 / 86400) as days "
+        "from jobs j left join lateral (select direction from jd_extractions e where e.jd_hash = j.jd_hash "
+        "  order by e.prompt_version desc, e.created_at desc limit 1) x on true "
+        "where j.status in ('new', 'scored') and j.is_active and j.user_status = 'none' and j.rough_score is not null "
+        "order by j.first_seen_at, j.id").fetchall()
+    weights = settings.load_directions(conn)
+
+    def priority(job: dict) -> float:
+        fresh = config.ROUGH_RECENCY_WEIGHT * math.exp(-job["days"] / config.RECENCY_TAU_DAYS)
+        return ((1 - config.ROUGH_RECENCY_WEIGHT) * job["rough_score"] + fresh) \
+            * direction.weight(weights, job["direction"] or direction.guess(job["title"], job["skills"]))
+
+    ranked.sort(key=lambda job: (not job["manual"], -priority(job)))
     top = final.pick(ranked, limit, final.chosen(conn))
     extract(conn, [job["id"] for job in top], discovery_run_id, deadline, funnel, errors)
 

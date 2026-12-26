@@ -1,4 +1,4 @@
-"""求职条件（§7、§8）：学期、地点、毕业时间。
+"""求职条件（§7、§8）：学期、地点、毕业时间、岗位方向的偏好。
 
 不写在公开代码里：存在 settings 表的 job_criteria，本机从 local/job_criteria.yaml 写入，discover 运行时读取。
 
@@ -16,8 +16,10 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict
 
 from workflow import config
+from workflow.extract import rules
 
 CRITERIA_KEY = "job_criteria"
+DIRECTIONS_KEY = "direction_weights"
 CRITERIA_PATH = config.LOCAL_DIR / "job_criteria.yaml"
 
 
@@ -44,6 +46,28 @@ def push(conn: psycopg.Connection, criteria: JobCriteria) -> None:
         (CRITERIA_KEY, Jsonb(criteria.model_dump())))
 
 
+def load_directions(conn: psycopg.Connection) -> dict[str, float]:
+    """岗位方向的权重，如 {"AI Engineering": 1, "Machine Learning": 0.7}。没设置就是空的，不影响排名。
+
+    单独存一行，不放进 JobCriteria：它只影响排名，改了不用对全部 JD 重查硬条件；
+    而且 JobCriteria 不接受多余的字段，放进去的话，云端还没更新的旧代码会读不了求职条件。
+    """
+    row = conn.execute("select value from settings where key = %s", (DIRECTIONS_KEY,)).fetchone()
+    return row[0] if row else {}
+
+
+def push_directions(conn: psycopg.Connection, weights: dict[str, float]) -> None:
+    known = rules.load_taxonomy().directions
+    for name, value in weights.items():
+        if name not in known:
+            raise ValueError(f"没有「{name}」这个方向，只能用：{'、'.join(known)}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+            raise ValueError(f"「{name}」的权重要在 0 到 1 之间")
+    conn.execute(
+        "insert into settings (key, value) values (%s, %s) "
+        "on conflict (key) do update set value = excluded.value, updated_at = now()", (DIRECTIONS_KEY, Jsonb(weights)))
+
+
 def main(argv: list[str]) -> int:
     from dotenv import load_dotenv
 
@@ -53,10 +77,13 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 1
     load_dotenv(config.BASE_DIR / ".env")
-    criteria = JobCriteria.model_validate(yaml.safe_load(Path(CRITERIA_PATH).read_text(encoding="utf-8")))
+    data = yaml.safe_load(Path(CRITERIA_PATH).read_text(encoding="utf-8"))
+    weights = data.pop(DIRECTIONS_KEY, None) or {}
+    criteria = JobCriteria.model_validate(data)
     with db.connect() as conn:
         push(conn, criteria)
-    print("已写入 settings.job_criteria")
+        push_directions(conn, weights)
+    print("已写入求职条件和方向权重")
     return 0
 
 
