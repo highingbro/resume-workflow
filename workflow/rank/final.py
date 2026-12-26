@@ -1,6 +1,6 @@
 """漏斗第 7 阶段：最终打分和匹配理由（§8）。只处理有 LLM 抽取结果的岗位，不调 LLM。
 
-    分数 = 0.35 × 必备覆盖 + 0.1 × 加分覆盖 + 0.35 × 语义相似 + 0.2 × 新鲜度
+    分数 = (0.35 × 必备覆盖 + 0.1 × 加分覆盖 + 0.35 × 语义相似 + 0.2 × 新鲜度) × 方向权重
 
 - 必备、加分按「要求」计数：[["Python", "Java"], ["SQL"]] 是两项要求，第一项会其中一个就算满足；
 - 只在课程里用过的技能按 config.COURSE_WEIGHT 算，界面上仍然算满足，只是分数低；
@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 import psycopg
 from psycopg.types.json import Jsonb
 
-from workflow import config
+from workflow import config, settings
+from workflow.rank import direction as directions
 from workflow.rank import rough
 
 W_MUST, W_NICE, W_SEM, W_RECENCY = 0.35, 0.1, 0.35, 0.2
@@ -93,14 +94,16 @@ def score(conn: psycopg.Connection, funnel: Counter) -> None:
     closest: dict[str, list[str]] = {}
     for jd_hash, card in conn.execute(_CLOSENESS, (list({r[1] for r in rows}),)):
         closest.setdefault(jd_hash, []).append(card)
+    weights = settings.load_directions(conn)
     now = datetime.now(timezone.utc)
     updates = []
     for job_id, jd_hash, known, posted, must_have, nice_to_have, direction, evidence in rows:
         near = closest.get(jd_hash, [])
         must = explain(must_have, evidence or {}, cards, near, courses)
         nice = explain(nice_to_have, evidence or {}, cards, near, courses)
-        new = {**features(must, nice, known, posted, now), "direction": direction}
-        updates.append((hand_weighted({**known, **new}), Jsonb(new),
+        new = {**features(must, nice, known, posted, now), "direction": direction,
+               "direction_weight": directions.weight(weights, direction)}
+        updates.append((hand_weighted({**known, **new}) * new["direction_weight"], Jsonb(new),
                         Jsonb({"must": must, "nice": nice, "closest": near[0] if near else None}), job_id))
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany("update jobs set status = 'scored', score = %s, features = features || %s, reasons = %s, "

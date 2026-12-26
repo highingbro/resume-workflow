@@ -77,8 +77,28 @@ _COUNTRIES = {
     "korea", "south korea", "singapore", "malaysia", "indonesia", "philippines", "vietnam", "thailand",
     "australia", "new zealand", "mexico", "brazil", "argentina", "chile", "colombia", "costa rica", "egypt",
     "nigeria", "kenya", "south africa", "luxembourg", "serbia", "ukraine", "bulgaria", "croatia", "lithuania",
-    "latvia", "cyprus", "malta", "iceland", "pakistan", "bangladesh", "sri lanka",
+    "latvia", "cyprus", "malta", "iceland", "pakistan", "bangladesh", "sri lanka", "russia", "belarus", "slovakia",
+    "slovenia", "moldova", "albania", "north macedonia", "montenegro", "bosnia and herzegovina", "kosovo", "monaco",
+    "andorra", "san marino", "liechtenstein", "gibraltar", "guernsey", "jersey", "isle of man", "faroe islands", "åland islands",
+    "svalbard and jan mayen", "holy see (vatican city state", "armenia", "azerbaijan", "kazakhstan", "peru", "ecuador",
+    "uruguay", "panama", "guatemala", "dominican republic", "morocco", "ghana", "jordan", "lebanon", "kuwait", "bahrain",
+    "nepal", "cambodia", "europe", "emea", "apac", "latam",
 }
+# 只写了城市、没写国家的（2026-12-26 实测有柏林、FI Tampere、Hybrid Paris 等）。和美国城市重名的不放进来，
+# 如 Cambridge、Birmingham；Paris, TX 这类写了州的，前面已经认成美国
+_FOREIGN_CITIES = re.compile(
+    r"\b(?:london|berlin|munich|münchen|hamburg|frankfurt|cologne|stuttgart|paris|bordeaux|lyon|toulouse|amsterdam|rotterdam|"
+    r"eindhoven|brussels|zurich|zürich|geneva|lausanne|vienna|madrid|barcelona|lisbon|milan|warsaw|krakow|kraków|wroclaw|"
+    r"prague|budapest|bucharest|stockholm|gothenburg|copenhagen|oslo|helsinki|tampere|tallinn|vilnius|dublin|edinburgh|"
+    r"tel aviv|dubai|abu dhabi|riyadh|istanbul|bangalore|bengaluru|hyderabad|mumbai|pune|chennai|new delhi|gurgaon|gurugram|"
+    r"noida|jaipur|beijing|shanghai|shenzhen|hangzhou|guangzhou|hong kong|taipei|hsinchu|tokyo|osaka|seoul|singapore|"
+    r"kuala lumpur|jakarta|manila|ho chi minh|hanoi|bangkok|sydney|auckland|toronto|montreal|ottawa|calgary|"
+    r"mexico city|guadalajara|sao paulo|são paulo|nova lima|buenos aires|bogota|bogotá|cairo|nairobi|cape town|johannesburg)\b",
+    re.I)
+_US_WORDS = re.compile(r"\b(?:usa?|united states)\b|u\.s\.", re.I)
+# 单独的国家代码：Madrid, ESP；Auckland, NZ。和美国州代码相同的（CA、DE、IN…）不放进来
+_COUNTRY_CODES = {"NZ", "AU", "GB", "FR", "ES", "PL", "FI", "DK", "CZ", "HU", "RO", "JP", "KR", "CN", "TW", "SG", "MX", "BR", "GBR", "FRA", "ESP", "DEU", "ITA", "POL", "NLD", "IRL",
+                  "CAN", "MEX", "BRA", "IND", "CHN", "JPN", "KOR", "AUS", "NZL", "SGP", "ISR", "CHE", "SWE", "FIN"}
 
 
 def region(location: str) -> str:
@@ -95,7 +115,10 @@ def region(location: str) -> str:
         return "us"
     if last.lower() in _COUNTRIES or (last.isupper() and last in _CA_PROVINCES and len(parts) >= 2):
         return "non_us"
-    return "unknown"
+    if last in _COUNTRY_CODES and len(parts) >= 2:
+        return "non_us"
+    # 看不出国家时再找国外的城市名；同时提到美国的（如 Dublin or US）信息不明，保留
+    return "non_us" if _FOREIGN_CITIES.search(text) and not _US_WORDS.search(text) else "unknown"
 
 
 def is_remote(location: str) -> bool:

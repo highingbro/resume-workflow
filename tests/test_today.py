@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 from workflow import config, decide, discover, manual_add, settings
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
 from workflow.llm import client
-from workflow.rank import final
+from workflow.rank import direction, final
 from workflow.settings import JobCriteria
 
 CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=[], graduation="2028-03")
@@ -142,6 +142,42 @@ def test_newer_jobs_are_extracted_first(db_conn, monkeypatch):
     db_conn.execute("update jobs set rough_score = 0.9 where id = %s", (best,))
     discover.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
     assert asked == ["Job title: J3", "Job title: J2", "Job title: J1"]
+
+
+def test_preferred_directions_are_extracted_and_ranked_first(db_conn, monkeypatch):
+    asked = fake_llm(monkeypatch)
+    settings.push_directions(db_conn, {"AI Engineering": 1, "Data Engineering": 0.8, "Machine Learning": 0.5})
+    ids = [add_job(db_conn, n) for n in range(3)]
+    for job_id, title in zip(ids, ["Machine Learning Intern", "Office Intern", "Applied AI Engineer Intern"]):
+        db_conn.execute("update jobs set title = %s, rough_score = 0.5 where id = %s", (title, job_id))
+    db_conn.execute("update jobs set rough_score = 0.6 where id = %s", (ids[1],))      # 猜不出方向的按最低的权重算
+    discover.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
+    assert asked == [f"Job title: {t}" for t in ("Applied AI Engineer Intern", "Office Intern", "Machine Learning Intern")]
+    final.score(db_conn, Counter())
+    before, features = job(db_conn, ids[0], "score, features")
+    assert features["direction_weight"] == 0.8                                       # 用 LLM 给的方向，不用猜的
+    settings.push_directions(db_conn, {})
+    final.score(db_conn, Counter())
+    assert job(db_conn, ids[0], "score")[0] * 0.8 == pytest.approx(before, abs=1e-3)
+
+
+def test_direction_weights_are_checked(db_conn):
+    for wrong in ({"Cooking": 1}, {"Backend": 0}, {"Backend": 1.5}, {"Backend": "high"}):
+        with pytest.raises(ValueError):
+            settings.push_directions(db_conn, wrong)
+    assert settings.load_directions(db_conn) == {}
+
+
+@pytest.mark.parametrize("title, skills, expected", [
+    ("Applied AI Engineer Intern", [], "AI Engineering"), ("Agentic AI Intern", [], "AI Engineering"),
+    ("AI/ML Intern", [], "Machine Learning"), ("Machine Learning Engineer Intern - LLM", [], "Machine Learning"),
+    ("Data Analyst Intern", [], "Data Analytics"), ("Data Engineer Intern", [], "Data Engineering"),
+    ("Software Engineer Intern", ["RAG", "LLMs"], "Software Engineering"), ("Test Automation Intern", [], "Software Engineering"),
+    ("Technology Intern", ["RAG", "LLMs"], "AI Engineering"), ("Technology Intern", ["Excel"], "Other"),
+    ("Maintenance Intern", [], "Other"),                              # 单词里面有 ai、ml 不算
+])
+def test_direction_guess(title, skills, expected):
+    assert direction.guess(title, skills) == expected
 
 
 def test_jobs_older_than_the_limit_are_dropped(db_conn):
