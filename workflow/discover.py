@@ -207,6 +207,19 @@ def write(conn: psycopg.Connection, groups: dict[int, Group], gone: set[int], cr
     return by_id
 
 
+def drop_old(conn: psycopg.Connection, funnel: Counter) -> None:
+    """过滤发布超过 MAX_AGE_DAYS 天的岗位（没有发布日期的按第一次看到的时间算）。手动添加的和标注过的不动。
+
+    在 write 之后按库里的日期判断：岗位是一天天变旧的，不在列表里的也要查。原因带 meta: 前缀，
+    write 每次会先放回来再由这里重新判断，所以把天数改大后它们会自己回来。
+    """
+    funnel["1_filtered_too_old"] = conn.execute(
+        "update jobs set status = 'filtered_out', filter_reason = 'meta:too_old' "
+        "where status in ('new', 'scored', 'extraction_failed', 'needs_local_fetch') and user_status = 'none' "
+        "and not 'manual' = any(sources) "
+        "and coalesce(date_posted, first_seen_at) < now() - make_interval(days => %s)", (config.MAX_AGE_DAYS,)).rowcount
+
+
 # ---------- 阶段 3：读 JD 并清洗 ----------
 
 def mark_gone(conn: psycopg.Connection, job_id: int) -> None:
@@ -311,6 +324,9 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
     """保证粗排前 LLM_TOP_K 名、还没标注的岗位都有抽取结果，缺的才调 LLM。同一公司最多占 MAX_PER_COMPANY 名，
     手动添加的排在最前，之前没抽取成的会补上。
 
+    这里的名次是粗排分加上新鲜度：只在最终分里算时间的话，新岗位进不了前几名，根本没有机会打分。
+    rough_score 本身不含时间，只表示匹配程度。
+
     只看前几名，不往下抽：没有新岗位进前几名，重复运行就不花额度。
     还有大量 JD 没读时（第一次全量要分几次），名次会大变，只抽界面上要显示的那几份。
     """
@@ -319,7 +335,9 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
     ranked = conn.cursor(row_factory=dict_row).execute(
         "select id, company_norm, jd_hash, 'manual' = any(sources) as manual from jobs "
         "where status in ('new', 'scored') and is_active and user_status = 'none' and rough_score is not null "
-        "order by manual desc, rough_score desc, first_seen_at, id")
+        "order by manual desc, (1 - %(w)s::float8) * rough_score + %(w)s::float8 * exp(-least(3650, greatest(0, "
+        "extract(epoch from now() - coalesce(date_posted, first_seen_at))::float8 / 86400)) / %(tau)s::float8) desc, first_seen_at, id",
+        {"w": config.ROUGH_RECENCY_WEIGHT, "tau": config.RECENCY_TAU_DAYS})
     top = final.pick(ranked, limit, final.chosen(conn))
     extract(conn, [job["id"] for job in top], discovery_run_id, deadline, funnel, errors)
 
@@ -417,6 +435,7 @@ def run(conn: psycopg.Connection, deadline: float) -> tuple[Counter, Counter]:
         postings = collect(conn, funnel, errors)
         groups, gone = group(postings, load_index(conn))
         by_id = write(conn, groups, gone, criteria, funnel)
+        drop_old(conn, funnel)
         read_jds(conn, by_id, deadline - EMBED_RESERVE_SECONDS - LLM_RESERVE_SECONDS, funnel, errors)
         apply_rules(conn, criteria, funnel)
         rank_and_extract(conn, run_id, deadline, funnel, errors)

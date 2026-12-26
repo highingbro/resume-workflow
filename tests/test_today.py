@@ -47,14 +47,14 @@ def job(conn, job_id, columns):
 # ---------- 最终打分 ----------
 
 def test_score_and_reasons(db_conn):
-    a = add_job(db_conn, 1, must=[["Spark", "SQL"], ["Rust"]], nice=[["Python"]], days=14)
+    a = add_job(db_conn, 1, must=[["Spark", "SQL"], ["Rust"]], nice=[["Python"]], days=30)
     b = add_job(db_conn, 2)                                                 # 没有抽取结果
     funnel = Counter()
     final.score(db_conn, funnel)
     score, status, features, reasons = job(db_conn, a, "score, status, features, reasons")
     assert funnel["7_scored"] == 1 and status == "scored" and job(db_conn, b, "score, status") == (None, "new")
-    # 两项要求满足一项（Spark 或 SQL 会一个就算）；0.59 拉伸后是 0.5；14 天的新鲜度是 e^-1
-    assert score == pytest.approx(0.4 * 0.5 + 0.1 * 1 + 0.4 * 0.5 + 0.1 * 0.3679, abs=1e-3)
+    # 两项要求满足一项（Spark 或 SQL 会一个就算）；0.59 拉伸后是 0.5；30 天的新鲜度是 e^-1
+    assert score == pytest.approx(0.35 * 0.5 + 0.1 * 1 + 0.35 * 0.5 + 0.2 * 0.3679, abs=1e-3)
     assert (features["must_met"], features["must_total"], features["missing_must"], features["direction"]) \
         == (1, 2, 1, "Data Engineering")
     assert features["rule_skills"] == ["Python"]                            # 前面阶段的特征还在
@@ -111,7 +111,7 @@ def fake_llm(monkeypatch):
 def test_extraction_respects_company_limit_and_backlog(db_conn, monkeypatch):
     asked = fake_llm(monkeypatch)
     monkeypatch.setattr(config, "MAX_PER_COMPANY", 2)
-    ids = [add_job(db_conn, n) for n in range(4)] + [add_job(db_conn, 9, company="Globex")]
+    ids = [add_job(db_conn, n, days=n) for n in range(4)] + [add_job(db_conn, 9, company="Globex", days=9)]
     decide.decide(db_conn, ids[0], "apply")
     args = (None, time.monotonic() + 60, Counter(), Counter())
     monkeypatch.setattr(config, "UNREAD_BACKLOG", -1)                       # 还有很多没读：只抽要显示的
@@ -121,6 +121,29 @@ def test_extraction_respects_company_limit_and_backlog(db_conn, monkeypatch):
     monkeypatch.setattr(config, "UNREAD_BACKLOG", 300)
     discover.extract_top(db_conn, *args)
     assert asked == ["Job title: J1", "Job title: J9"]                      # Acme：一个要投 + J1，满了
+
+
+def test_newer_jobs_are_extracted_first(db_conn, monkeypatch):
+    """匹配差不多时先抽新发布的；旧岗位匹配明显更好时仍然排前面。很久以前发布的也不会算出错。"""
+    asked = fake_llm(monkeypatch)
+    old, _, best = add_job(db_conn, 1, days=90), add_job(db_conn, 2, days=1), add_job(db_conn, 3, days=90_000)
+    db_conn.execute("update jobs set rough_score = 0.6 where id = %s", (old,))
+    db_conn.execute("update jobs set rough_score = 0.9 where id = %s", (best,))
+    discover.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
+    assert asked == ["Job title: J3", "Job title: J2", "Job title: J1"]
+
+
+def test_jobs_older_than_the_limit_are_dropped(db_conn):
+    ids = [add_job(db_conn, 1, days=59), add_job(db_conn, 2, days=61, status="scored"),
+           add_job(db_conn, 3, days=61, status="needs_local_fetch"), add_job(db_conn, 4, days=61),
+           add_job(db_conn, 5, days=61), add_job(db_conn, 6, days=61)]
+    db_conn.execute("update jobs set sources = '{manual}' where id = %s", (ids[3],))
+    decide.decide(db_conn, ids[4], "apply")
+    db_conn.execute("update jobs set date_posted = null where id = %s", (ids[5],))      # 没有日期：按第一次看到的时间
+    funnel = Counter()
+    discover.drop_old(db_conn, funnel)
+    assert [job(db_conn, i, "filter_reason")[0] for i in ids] == [None, "meta:too_old", "meta:too_old", None, None, None]
+    assert funnel["1_filtered_too_old"] == 2
 
 
 # ---------- 要投、不投、撤销 ----------

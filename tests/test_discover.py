@@ -6,7 +6,7 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from workflow import discover, settings
+from workflow import config, discover, settings
 from workflow.extract import hard
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
 from workflow.settings import JobCriteria
@@ -14,6 +14,7 @@ from workflow.sources import ashby, greenhouse, simplify
 from workflow.sources.base import Posting
 
 CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=["Spring 2027"], graduation="2028-03")
+YESTERDAY = int(time.time()) - 86_400
 LONG = "Build data pipelines in Python and SQL for the analytics team. " * 20
 
 
@@ -21,7 +22,7 @@ def listing(i, **kw):
     record = dict(id=f"l{i}", company_name="Acme", title=f"Data Intern {i}",
                   url=f"https://job-boards.greenhouse.io/acme/jobs/{1000 + i}", locations=["NYC"],
                   terms=["Summer 2027"], category="AI/ML/Data", degrees=[], active=True, is_visible=True,
-                  date_posted=1780000000, date_updated=1780000000)
+                  date_posted=YESTERDAY, date_updated=YESTERDAY)
     record.update(kw)
     return simplify.Listing.model_validate(record)
 
@@ -273,3 +274,16 @@ def test_ranking_still_works_when_the_model_cannot_load(aconn, world, llm, monke
     monkeypatch.setattr(discover.rough.embed, "embed", broken)
     funnel, errors = run_as_discover(aconn)
     assert errors["embed_OSError"] == 1 and funnel["6_extracted"] == 1
+
+
+def test_old_postings_are_not_read_and_return_when_the_limit_grows(aconn, world, monkeypatch):
+    world["listings"] = [listing(5, title="Old Intern", date_posted=YESTERDAY - 90 * 86_400)]
+    world["board"] = []
+    for _ in range(2):
+        funnel, _errors = run_as_discover(aconn)
+        assert funnel["1_filtered_too_old"] == 1 and world["jd_calls"] == []
+        assert aconn.execute("select status, filter_reason from jobs").fetchall() == [("filtered_out", "meta:too_old")]
+    monkeypatch.setattr(config, "MAX_AGE_DAYS", 120)
+    run_as_discover(aconn)
+    assert aconn.execute("select status, filter_reason from jobs").fetchall() == [("new", None)]
+    assert [title for title, _ in world["jd_calls"]] == ["Old Intern"]
