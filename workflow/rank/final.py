@@ -35,7 +35,7 @@ from jobs j
 join lateral (select * from jd_extractions e where e.jd_hash = j.jd_hash
               order by e.prompt_version desc, e.created_at desc limit 1) x on true
 where j.is_active and j.user_status = 'none' and j.status in ('new', 'scored', 'extraction_failed')
-  and j.features ? 'rule_skills'
+  and j.features ? 'rule_skills' and (%(only)s::bigint[] is null or j.id = any(%(only)s))
 """
 
 # 每份 JD 和每张卡片的平均相似度，最像的在前
@@ -81,9 +81,10 @@ def hand_weighted(f: dict) -> float:
     return W_MUST * f["must_cov"] + W_NICE * f["nice_cov"] + W_SEM * stretched + W_RECENCY * f["recency"]
 
 
-def score(conn: psycopg.Connection, funnel: Counter) -> None:
-    """重算全部有抽取结果、还没标注的岗位。卡片、公式或日期变了都直接重跑，只有几十到几百行。"""
-    rows = conn.execute(_ROWS).fetchall()
+def score(conn: psycopg.Connection, funnel: Counter, only: list[int] | None = None) -> None:
+    """重算全部有抽取结果、还没标注的岗位。卡片、公式或日期变了都直接重跑，只有几十到几百行。
+    标注页只算 only 里的几个：不动排名页的其他分数，也不会和后台补抓同时改同一批行。"""
+    rows = conn.execute(_ROWS, {"only": only}).fetchall()
     if not rows:
         return
     cards: dict[str, list[str]] = {}

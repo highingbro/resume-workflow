@@ -1,6 +1,7 @@
 """我对岗位的处理（§8、§12）：要投、不投、撤销、手动投完；以及手动投递计时。
 
 点「要投」「不投」同时是一条标注，存下当时的特征快照：以后特征算法改了，也能复现当时的训练数据。
+「资格不符」是 JD 写明我不能投（比如只收本科生），不代表不喜欢：记成不投，但标上 ineligible，不用来训练。
 Greenhouse 和 Ashby 的「要投」进自动申请队列；其他平台进手动投递清单（Lever 提交有 hCaptcha，也走手动）。
 """
 
@@ -19,16 +20,16 @@ TIMING_PATH = config.LOCAL_DIR / "manual_timing.csv"
 _TIMING_FIELDS = ("job_id", "company", "title", "platform", "started", "finished", "minutes")
 
 
-def decide(conn: psycopg.Connection, job_id: int, label: str) -> None:
-    """label 是 apply 或 skip。重复点、点完再改都可以，以最后一次为准。"""
+def decide(conn: psycopg.Connection, job_id: int, label: str, sample: str = "top", ineligible: bool = False) -> None:
+    """label 是 apply 或 skip，sample 是 top（排名页）或 random（标注页）。重复点、点完再改都可以，以最后一次为准。"""
     with conn.transaction():
         platform = conn.execute("select platform from jobs where id = %s for update", (job_id,)).fetchone()[0]
         conn.execute(
             "insert into labels (job_id, label, features, sample_reason) "
-            "select id, %s, coalesce(features, '{}'::jsonb) || jsonb_build_object('score', score, 'rough_score', rough_score), "
-            "'top' from jobs where id = %s "
+            "select id, %s, coalesce(features, '{}'::jsonb) || jsonb_build_object('score', score, 'rough_score', rough_score, "
+            "'ineligible', %s::boolean), %s from jobs where id = %s "
             "on conflict (job_id) do update set label = excluded.label, features = excluded.features, labeled_at = now()",
-            (label, job_id))
+            (label, ineligible, sample, job_id))
         status, reason = "skip", None
         if label == "apply" and platform in AUTOMATED:
             status = "apply"

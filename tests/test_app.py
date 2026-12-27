@@ -8,6 +8,7 @@ import pytest
 
 from workflow import config, decide
 from workflow.rag import cards
+from workflow.llm import client
 from workflow.rag.cards import Card
 
 testing = pytest.importorskip("streamlit.testing.v1")
@@ -116,6 +117,51 @@ def test_manual_add_reports_problems(app):
     app.button(key="add-submit").click().run()
     assert not app.exception and "http" in app.error[0].value
     assert app.text_input(key="add-url").value == "not a link"           # 填过的内容还在
+
+
+# ---------- 标注 ----------
+
+def sampling(url):
+    """把岗位改成随机抽样会抽到的样子：通过了规则、有粗排分，还没抽取。"""
+    with psycopg.connect(url, autocommit=True) as c:
+        c.execute("update jd_documents set cleaned_text = 'SQL is required.'")
+        c.execute("update jobs set status = 'new', score = null, rough_score = 0.3, reasons = null, "
+                  "features = '{\"rule_skills\": [], \"rules_version\": \"x\"}'")
+
+
+def test_labeling_page(app, migrated_db, monkeypatch):
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
+    monkeypatch.setattr(config, "LLM_MODEL", "fake-model")
+    monkeypatch.setattr(client, "chat", lambda *a, **k: client.LLMReply(
+        '{"direction": "Data Analytics", "must_have": [["SQL"]], "nice_to_have": []}', "m", 100, 20, 1))
+    for n in (1, 2, 3):
+        add_job(migrated_db, n, f"Random {n}")
+    sampling(migrated_db)
+    app.run()
+    app.switch_page("labeling.py").run()
+    seen = []
+    for button in ("apply", "skip", "ineligible"):                        # 一次只显示一个，点完换下一个
+        assert not app.exception and not app.error
+        shown = [b.key for b in app.button if b.key.startswith(f"{button}-")]
+        assert len(shown) == 1 and "满足 1/1" in text(app)
+        seen.append(int(shown[0].split("-")[1]))
+        app.button(key=shown[0]).click().run()
+    assert sorted(seen) == [1, 2, 3] and "没有可以标的岗位" in app.info[0].value
+    assert query(migrated_db, "select label, sample_reason, (features->>'ineligible')::boolean from labels order by labeled_at") \
+        == [("apply", "random", False), ("skip", "random", False), ("skip", "random", True)]
+    app.button(key=f"undo-{seen[-1]}").click().run()                      # 只能撤销最近一个
+    assert not app.exception and app.button(key=f"skip-{seen[-1]}")
+
+
+def test_labeling_page_says_why_nothing_is_ready(app, migrated_db, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    add_job(migrated_db, 1, "Random 1")
+    sampling(migrated_db)
+    app.run()
+    app.switch_page("labeling.py").run()
+    assert not app.exception and "DASHSCOPE_API_KEY" in app.error[0].value
+    app.button(key="retry").click().run()
+    assert not app.exception and "DASHSCOPE_API_KEY" in app.error[0].value
 
 
 # ---------- 手动投递清单 ----------

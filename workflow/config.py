@@ -66,4 +66,6 @@ ROUGH_RECENCY_WEIGHT = 0.2     # 选哪些 JD 去抽取时新鲜度占的比重�
 # ---------- 界面（§12）----------
 DISPLAY_TOP_N = 10
 MAX_PER_COMPANY = 5            # 同一公司最多占几个名额，已标「要投」的也算；排名页和 LLM 抽取都按它选
+LABEL_TARGET = 100             # 标注够这么多条才训练排序模型，不够时用手工权重
+LABEL_AHEAD = 5                # 标注页提前抽取接下来几份 JD 的要求，标的时候不用等
 TRACKER_DB_PATH = _read_setting("TRACKER_DB_PATH", "")     # 只读查重用；没填就不查重，界面上会提示

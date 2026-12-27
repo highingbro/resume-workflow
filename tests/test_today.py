@@ -7,7 +7,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from workflow import config, decide, discover, manual_add, settings
+from workflow import config, decide, discover, label, manual_add, settings
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
 from workflow.llm import client
 from workflow.rank import direction, final
@@ -245,6 +245,68 @@ def test_manual_timing(tmp_path):
     assert decide.started_at(7, path) is not None and decide.started_at(8, path) is None
     assert decide.finish_timing(7, path) == 0.0 and decide.started_at(7, path) is None
     assert [(r["company"], r["minutes"]) for r in decide._read_timing(path)] == [("公司, Inc", "0.0")]
+
+
+# ---------- 标注页抽样 ----------
+
+class Applied:
+    def has(self, url, company, title):
+        return title == "J3"
+
+
+def test_random_sample_is_stable_and_has_no_repeats(db_conn, monkeypatch):
+    ids = [add_job(db_conn, n) for n in range(8)]
+    order = [r["id"] for r in label.upcoming(db_conn, None)]
+    assert len(order) == config.LABEL_AHEAD and order != sorted(order) and order == [r["id"] for r in label.upcoming(db_conn, None)]
+    monkeypatch.setattr(config, "LABEL_AHEAD", 100)
+    db_conn.execute("update jobs set jd_hash = 'h0' where id = %s", (ids[1],))        # 和 J0 是同一份 JD
+    db_conn.execute("update jobs set status = 'filtered_out' where id = %s", (ids[2],))
+    db_conn.execute("update jobs set rough_score = null where id = %s", (ids[4],))
+    titles = lambda: sorted(r["title"] for r in label.upcoming(db_conn, Applied()))   # J3 在 tracker 里投过
+    assert titles() == ["J0", "J5", "J6", "J7"]
+    decide.decide(db_conn, ids[0], "skip", "random")
+    assert titles() == ["J5", "J6", "J7"]                                             # 同一份 JD 不再问第二次
+
+
+def test_sampled_jobs_get_requirements_and_a_score(db_conn, monkeypatch):
+    asked = fake_llm(monkeypatch)
+    a, b, other = add_job(db_conn, 1), add_job(db_conn, 2), add_job(db_conn, 3, must=[["Python"]])
+    db_conn.execute("update jobs set status = 'scored', score = 0.123 where id = %s", (other,))
+    assert label.prepare(db_conn, [a, b]) is None
+    assert asked == ["Job title: J1", "Job title: J2"]
+    assert [job(db_conn, i, "status")[0] for i in (a, b)] == ["scored", "scored"] and job(db_conn, a, "score")[0] > 0
+    assert job(db_conn, other, "score")[0] == pytest.approx(0.123)                    # 不动排名页的分数
+    assert {r["id"]: r["ready"] for r in label.upcoming(db_conn, None)} == {a: True, b: True, other: True}
+
+
+def test_why_a_sampled_job_is_not_ready(db_conn, monkeypatch):
+    a = add_job(db_conn, 1)
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    assert "DASHSCOPE_API_KEY" in label.prepare(db_conn, [a])
+    fake_llm(monkeypatch)
+    monkeypatch.setattr(config, "LLM_TOKEN_CAP", 0)
+    assert "额度" in label.prepare(db_conn, [a])
+    monkeypatch.setattr(config, "LLM_TOKEN_CAP", 1_000_000)
+
+    def refuse(*args, **kwargs):
+        raise client.LLMCallError("nope", 401)
+    monkeypatch.setattr(client, "chat", refuse)
+    assert "llm_http_401" in label.prepare(db_conn, [a])
+    monkeypatch.setattr(client, "chat", lambda *a, **k: client.LLMReply("not json", "m", 1, 1, 1))
+    assert label.prepare(db_conn, [a]) is None and label.upcoming(db_conn, None) == []          # 回复不合格：换下一个
+
+
+def test_only_usable_labels_are_counted(db_conn):
+    ids = [add_job(db_conn, n) for n in range(5)]
+    decide.decide(db_conn, ids[0], "apply")
+    decide.decide(db_conn, ids[1], "skip", "random")
+    decide.decide(db_conn, ids[2], "skip", "random", ineligible=True)
+    decide.decide(db_conn, ids[3], "skip")
+    db_conn.execute("update jobs set status = 'filtered_out', filter_reason = 'rule:year_level' where id = %s", (ids[3],))
+    assert label.counts(db_conn) == Counter(top=1, random=1)
+    assert job(db_conn, ids[2], "user_status")[0] == "skip"                            # 资格不符也不再出现
+    decide.decide(db_conn, ids[2], "skip", "random")                                   # 改成「不投」就算数了
+    assert label.counts(db_conn)["random"] == 2
 
 
 # ---------- 手动添加 ----------
