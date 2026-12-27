@@ -1,5 +1,6 @@
 """界面：在进程内运行页面，连本机测试库，向量用假的，不真的启动补抓进程。"""
 
+import re
 import sqlite3
 import subprocess
 
@@ -143,7 +144,7 @@ def test_labeling_page(app, migrated_db, monkeypatch):
     for button in ("apply", "skip", "ineligible"):                        # 一次只显示一个，点完换下一个
         assert not app.exception and not app.error
         shown = [b.key for b in app.button if b.key.startswith(f"{button}-")]
-        assert len(shown) == 1 and "满足 1/1" in text(app)
+        assert len(shown) == 1 and "满足 1/1" in text(app) and re.search(r"\*\*\d+\*\*　\*\*Acme", text(app))    # 有分数
         seen.append(int(shown[0].split("-")[1]))
         app.button(key=shown[0]).click().run()
     assert sorted(seen) == [1, 2, 3] and "没有可以标的岗位" in app.info[0].value

@@ -86,9 +86,9 @@ def why(job: dict, titles: dict[str, str]) -> None:
         st.markdown(f"**和职责最像的经历**：{card} {plain(titles.get(card, '（卡片已删除）'))}")
 
 
-def header(job: dict, applied: tracker_bridge.Applied | None, show_score: bool = True) -> None:
+def header(job: dict, applied: tracker_bridge.Applied | None) -> None:
     f = job["features"] or {}
-    score = f"**{job['score'] * 100:.0f}**　" if show_score and job["score"] is not None else ""
+    score = f"**{job['score'] * 100:.0f}**　" if job["score"] is not None else ""
     st.markdown(f"{score}**{plain(job['company'])}**　[{plain(job['title'])}](<{job['url']}>)")
     facts = ["手动添加" if job["manual"] else "", PLATFORMS[job["platform"]], "、".join(job["locations"][:3]) + ("…" if len(job["locations"]) > 3 else ""),
              f"{job['date_posted'].astimezone():%m-%d} 发布" if job["date_posted"] else "",

@@ -1,7 +1,4 @@
-"""标注（§12）：随机抽岗位，一次一个，给排序模型攒训练数据。按钮的效果和排名页一样。
-
-不显示分数：先看到分数会跟着它判断，标出来的就不是自己的想法了。
-"""
+"""标注（§12）：随机抽岗位，一次一个，给排序模型攒训练数据。按钮的效果和排名页一样。"""
 
 import threading
 
@@ -41,7 +38,7 @@ st.title("标注")
 counts = label.counts(conn)
 st.progress(min(1.0, counts.total() / config.LABEL_TARGET),
             text=f"已标 {counts.total()} / {config.LABEL_TARGET}　（排名页 {counts['top']}，随机 {counts['random']}，两边各一半左右最好）")
-st.caption("随机抽的岗位，不少会不太匹配，按真实想法点就行。这里不显示分数，免得影响判断。「要投」和排名页一样会进投递清单。")
+st.caption("随机抽的岗位，不少会不太匹配，按真实想法点就行。「要投」和排名页一样会进投递清单。")
 jobcard.recent(conn, 1, "random")
 
 applied = jobcard.load_applied()
@@ -57,7 +54,7 @@ if ready:
     with st.container(border=True):
         left, right = st.columns([7, 3], vertical_alignment="center")
         with left:
-            jobcard.header(job, applied, show_score=False)
+            jobcard.header(job, applied)
         with right:
             jobcard.buttons(conn, job["id"], "random")
         jobcard.details(job, text, {c.id: c.title for c in cards.load_all(conn)})
