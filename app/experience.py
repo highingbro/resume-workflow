@@ -20,6 +20,12 @@ where j.is_active and j.status <> 'filtered_out'
 group by s order by 2 desc, 1 limit 15
 """
 
+# 核对过的草稿里只留下真正引用到的编号；同一道题重写几稿只算一次
+_CITED = """
+select card, count(distinct (coalesce(d.run_id::text, d.job_id::text), d.question))
+from drafts d, jsonb_object_keys(d.citations->'texts') card where d.check_passed is not null group by card
+"""
+
 conn = common.connection()
 names = list(load_taxonomy().technical)
 
@@ -75,8 +81,9 @@ with st.expander("岗位常要求、但卡片里没有的技能"):
     st.dataframe([{"技能": s, "提到它的岗位数": n} for s, n in missing], hide_index=True, width="content")
 
 shown = st.pills("类型", [k for k in KINDS if any(c.kind == k for c in library)], format_func=KIND_NAMES.get)
+cited = dict(conn.execute(_CITED).fetchall())
 for item in library:
     if shown and item.kind != shown:
         continue
-    with st.expander(f"**{item.id}**　{item.title}　·　{KIND_NAMES[item.kind]}"):
+    with st.expander(f"**{item.id}**　{item.title}　·　{KIND_NAMES[item.kind]}" + (f"　·　草稿引用过 {cited[item.id]} 次" if item.id in cited else "")):
         edit_form(item)

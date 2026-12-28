@@ -65,5 +65,13 @@ def text(conn: psycopg.Connection, answer_id: int) -> str | None:
     return row[0] if row else None
 
 
+def update(conn: psycopg.Connection, answer_id: int, new_text: str) -> None:
+    conn.execute("update answers set answer_text = %s, updated_at = now() where id = %s", (new_text, answer_id))
+
+
+def delete(conn: psycopg.Connection, answer_id: int) -> None:
+    conn.execute("delete from answers where id = %s", (answer_id,))
+
+
 def mark_used(conn: psycopg.Connection, answer_ids: list[int]) -> None:
     conn.execute("update answers set use_count = use_count + 1 where id = any(%s)", (answer_ids,))

@@ -31,11 +31,10 @@ from workflow import db, tracker_bridge  # noqa: E402
 from workflow.apply import drafting  # noqa: E402
 from workflow.apply.graph import build  # noqa: E402
 from workflow.apply.nodes import FILLERS, Nodes, initial_state  # noqa: E402
+from workflow.apply.queue import HEARTBEAT_KEY, RETRY_FILL  # noqa: E402
 from workflow.llm import client, usage  # noqa: E402
 
 LOCK_KEY = 7_201_608                    # 只允许一个 worker：两个会同时打开申请页
-HEARTBEAT_KEY = "worker_heartbeat"
-RETRY_FILL = {"action": "retry_fill"}
 
 # 认领并清空 resume_value：不清空的话，旧值会被下一个 interrupt 当成返回值（审查意见 E1）
 _CLAIM = """
@@ -64,12 +63,6 @@ def say(text: str) -> None:
 def beat(conn: psycopg.Connection) -> None:
     conn.execute("insert into settings (key, value, updated_at) values (%s, 'true', now()) "
                  "on conflict (key) do update set updated_at = now()", (HEARTBEAT_KEY,))
-
-
-def online(conn: psycopg.Connection) -> bool:
-    row = conn.execute("select now() - updated_at < make_interval(secs => %s) from settings where key = %s",
-                       (config.WORKER_OFFLINE_SECONDS, HEARTBEAT_KEY)).fetchone()
-    return bool(row and row[0])
 
 
 def _keep_beating(stop: threading.Event) -> None:

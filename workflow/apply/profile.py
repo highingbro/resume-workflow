@@ -65,12 +65,16 @@ class Profile:
         ref = f"profile.resumes.{direction}"
         return ref if direction and self.value(ref) else "profile.resumes.default"
 
-    def preset_refs(self) -> list[str]:
-        """现有的全部预设键（不含值），供审核页换用和 LLM 建议。"""
+    def refs(self, section: str) -> list[str]:
+        """profile 或 preset 下面有值的全部引用（不含值）。"""
         def walk(node: dict, prefix: str) -> list[str]:
             return [ref for key, value in node.items()
                     for ref in (walk(value, f"{prefix}.{key}") if isinstance(value, dict) else [f"{prefix}.{key}"])]
-        return [ref for ref in walk(self.data.get("preset") or {}, "preset") if self.value(ref)]
+        return [ref for ref in walk(self.data.get(section) or {}, section) if self.value(ref)]
+
+    def preset_refs(self) -> list[str]:
+        """现有的全部预设键，供审核页换用和 LLM 建议。"""
+        return self.refs("preset")
 
 
 def custom_ref(question_norm: str) -> str:

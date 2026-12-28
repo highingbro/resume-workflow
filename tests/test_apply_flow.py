@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from workflow import config, decide, tracker_bridge, worker
 from workflow.apply import answers, nodes
+from workflow.apply import queue as queue_ui
 from workflow.apply.fillers.base import Outcome
 from workflow.apply.graph import build
 from workflow.apply.profile import save_custom
@@ -89,7 +90,7 @@ class FakeLLM:
     """分类按表回答；草稿第一稿没有出处，第二稿合格。"""
 
     def __init__(self):
-        self.calls, self.down = [], False
+        self.calls, self.down, self.never_cites = [], False, False
 
     def __call__(self, system, user, **kwargs):
         if self.down:
@@ -100,7 +101,7 @@ class FakeLLM:
             result = [{"id": f["id"], "category": CLASSES[f["label"]], "preset": None} for f in fields]
             text = json.dumps({"fields": result})
         else:
-            text = "I built it. [F01]" if "failed these checks" in user else "I built it."
+            text = "I built it. [F01]" if "failed these checks" in user and not self.never_cites else "I built it."
         return client.LLMReply(text, "m", 10, 5, 1)
 
 
@@ -113,7 +114,7 @@ def db_conn(migrated_db, one_card, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "TRACKER_DB_PATH", str(tmp_path / "tracker.db"))
     monkeypatch.setattr(tracker_bridge, "SYNC_LOG", tmp_path / "tracker_sync.log")
     with sqlite3.connect(tmp_path / "tracker.db") as t:
-        t.execute("create table applications (company text, role text, url text, apply_url text, ats text, external_id text)")
+        t.execute("create table if not exists applications (company text, role text, url text, apply_url text, ats text, external_id text)")
     t.close()
     with psycopg.connect(migrated_db, autocommit=True) as c:
         yield c
@@ -446,11 +447,11 @@ def test_generic_drafts_for_manual_jobs(db_conn, llm, monkeypatch):
 
 
 def test_heartbeat(db_conn):
-    assert not worker.online(db_conn)
+    assert not queue_ui.online(db_conn)
     worker.beat(db_conn)
-    assert worker.online(db_conn)
+    assert queue_ui.online(db_conn)
     db_conn.execute("update settings set updated_at = now() - interval '5 minutes'")
-    assert not worker.online(db_conn)
+    assert not queue_ui.online(db_conn)
 
 
 def test_canary_searches_requests(tmp_path, monkeypatch):

@@ -1,0 +1,151 @@
+"""待回答问题、审核队列、答案库和手动清单的草稿：界面写数据库，worker 接着处理，和真实用法一样。"""
+
+import sqlite3
+
+import pytest
+
+from fake_app import app, no_real_waiting, text  # noqa: F401
+from test_apply_flow import db_conn, graph, llm, queue, run, site, to_review  # noqa: F401
+from workflow import config, worker
+from workflow.apply.fillers.base import Outcome
+from workflow.apply.profile import Profile
+
+pytestmark = pytest.mark.usefixtures("llm")
+
+
+@pytest.fixture
+def pages(app, db_conn, graph, site):                                     # noqa: F811
+    """界面和 worker 用同一个库。app 会清空数据库并把 LOCAL_DIR 指到同一个临时目录，所以放在最前。"""
+    def go(page):
+        app.run()
+        app.switch_page(page).run()
+        assert not app.exception
+        return app
+    return go
+
+
+def button(app, prefix, *exclude):                                       # noqa: F811
+    return app.button(key=next(b.key for b in app.button if b.key.startswith(prefix) and b.key not in exclude))
+
+
+def test_answer_review_and_submit(pages, db_conn, graph, site):           # noqa: F811
+    _, run_id = queue(db_conn)
+    worker.step(db_conn, graph)
+
+    app = pages("questions.py")
+    assert "T\\-shirt size" in text(app) and "只写进本机" in text(app)
+    app.button(key=f"send-{run_id}").click().run()
+    assert "还没有回答" in app.error[0].value and run(db_conn, run_id)["status"] == "waiting_answer"
+    app.text_input(key=f"q-{run_id}-shirt").set_value("Medium")
+    app.selectbox(key=f"q-{run_id}-clear").set_value("Level-Zeta-5519")
+    app.button(key=f"send-{run_id}").click().run()
+    assert not app.exception and "没有要你回答的问题" in app.info[0].value
+    sent = run(db_conn, run_id)
+    assert sent["status"] == "answered" and sent["resume_value"]["shirt"] == {"text": "Medium", "scope": "global"}
+    ref = sent["resume_value"]["clear"]["value_ref"]
+    assert "5519" not in str(sent["resume_value"]) and Profile.load().value(ref) == "Level-Zeta-5519"
+
+    worker.step(db_conn, graph)
+    app = pages("review.py")
+    app.button(key=f"open-{run_id}").click().run()
+    assert not app.exception and run(db_conn, run_id)["review_opened_at"] is not None
+    page = text(app)
+    assert "I built it" in page and "F01" in page and "Favorite color" in page and "选项里没有对应的" in page       # 假的签证预设不是 Yes 或 No
+    assert any("zebulon.quark@example.test　·　个人资料 email" in s.options for s in app.selectbox)
+    app.text_area(key=f"text-{run_id}-why").set_value("Edited by me.")
+    app.text_input(key=f"field-{run_id}-shirt").set_value("Large")
+    app.selectbox(key=f"field-{run_id}-visa").select_index(0)
+    app.run()
+    app.button(key="approve").click().run()
+    assert not app.exception
+    sent = run(db_conn, run_id)
+    assert sent["status"] == "reviewed" and sent["approved_at"]
+    assert sent["resume_value"] == {"action": "approve", "edits": {"why": "Edited by me.", "shirt": "Large"}, "presets": {"visa": None}}
+
+    worker.step(db_conn, graph)
+    assert run(db_conn, run_id)["status"] == "submitted" and site.filled["why"] == "Edited by me." and "visa" not in site.filled
+    app = pages("review.py")
+    assert "已提交" in text(app) and "没有等你审核的申请" in app.info[0].value
+
+    app = pages("library.py")
+    assert "共 2 条" in text(app)
+    app.text_area(key="answer-text-1").set_value("XL")
+    app.button(key="answer-save-1").click().run()
+    button(app, "answer-delete-", "answer-delete-1").click().run()
+    assert not app.exception and db_conn.execute("select id, answer_text from answers").fetchall() == [(1, "XL")]
+
+
+def test_after_filling(pages, db_conn, graph, site):                      # noqa: F811
+    """中断的要先问点过没有；没认出确认页的可以自己标成已提交；放弃的可以重新排队。"""
+    _, first = queue(db_conn, 1)
+    to_review(db_conn, graph, first)
+    app = pages("review.py")
+    app.button(key=f"open-{first}").click().run()
+    app.button(key="approve").click().run()
+    site.outcomes = [ValueError(), Outcome("not_submitted", "等待提交超时")]
+    worker.step(db_conn, graph)
+    app = pages("review.py")
+    assert "上次填写中断" in text(app)
+    app.button(key=f"no-{first}").click().run()
+    worker.step(db_conn, graph)
+    app = pages("review.py")
+    assert "等待提交超时" in app.warning[0].value
+    app.button(key=f"sent-{first}").click().run()
+    assert not app.exception and (run(db_conn, first)["status"], run(db_conn, first)["tracker_sync"]) == ("submitted", "pending")
+    assert db_conn.execute("select sum(use_count) from answers").fetchone()[0] == 2
+
+    _, second = queue(db_conn, 2, company="Globex")
+    to_review(db_conn, graph, second)
+    app = pages("review.py")
+    app.button(key=f"open-{second}").click().run()
+    app.button(key="abandon").click().run()
+    worker.step(db_conn, graph)
+    app = pages("review.py")
+    app.button(key=f"requeue-{second}").click().run()
+    assert not app.exception and run(db_conn, second)["status"] == "queued"
+
+    # 正在填写：提醒和「我已经提交了」
+    db_conn.execute("update apply_runs set status = 'running', attention = '已填好，请检查' where id = %s::uuid", (second,))
+    app = pages("review.py")
+    assert "已填好" in app.info[0].value
+    app.button(key=f"sent-{second}").click().run()
+    assert not app.exception and run(db_conn, second)["user_marked_submitted_at"] and "已记下" in text(app)
+
+
+def test_failed_draft_is_marked_and_applied_by_hand(pages, db_conn, graph, site, llm):       # noqa: F811
+    job_id, run_id = queue(db_conn)
+    llm.never_cites = True
+    to_review(db_conn, graph, run_id)
+    app = pages("review.py")
+    app.button(key=f"open-{run_id}").click().run()
+    assert "没有通过出处校验" in text(app) and ":red[" in text(app) and "没有写出处" in text(app)
+    # 在别处投过了：同一份不能再批准
+    db_conn.execute("update apply_runs set status = 'abandoned'")
+    app.button(key="approve").click().run()
+    assert not app.exception and run(db_conn, run_id)["status"] == "abandoned"
+
+
+def test_manual_list_drafts_and_registration(pages, db_conn, llm, monkeypatch):              # noqa: F811
+    job_id, _ = queue(db_conn, platform="workday", user_status="manual_todo")
+    db_conn.execute("delete from apply_runs")
+    db_conn.execute("update jobs set manual_reason = 'blocked', tracker_sync = 'failed'")
+    app = pages("manual.py")
+    assert "自动填表被拦截" in text(app) and "worker 会自动写" in text(app)
+    app.text_area(key=f"question-{job_id}").set_value("Describe a  project")
+    app.button(key=f"write-{job_id}").click().run()
+    assert not app.exception and app.main.code[0].value == "I built it."
+    assert db_conn.execute("select distinct question, job_id, run_id from drafts").fetchall() == [("Describe a project", job_id, None)]
+    llm.down = True
+    app.text_area(key=f"question-{job_id}").set_value("Another one")
+    app.button(key=f"write-{job_id}").click().run()
+    assert not app.exception and "没能写草稿" in app.error[0].value and app.text_area(key=f"question-{job_id}").value == "Another one"
+    app.button(key=f"register-job-{job_id}").click().run()
+    assert not app.exception and db_conn.execute("select tracker_sync from jobs").fetchone()[0] == "pending"
+    app = pages("experience.py")
+    assert any("草稿引用过 1 次" in e.label for e in app.expander)
+
+
+def test_missing_profile_is_explained(pages, db_conn, monkeypatch, tmp_path):                # noqa: F811
+    monkeypatch.setattr(config, "PROFILE_PATH", tmp_path / "none.yaml")
+    app = pages("review.py")
+    assert "none.yaml" in app.error[0].value

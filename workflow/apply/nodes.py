@@ -247,7 +247,7 @@ class Nodes:
                 text = edits[field_id]
             else:
                 continue
-            final, citations = drafting.strip_citations(text), sorted(set(drafting.cited(text)))
+            final, citations = drafting.strip_citations(text), self._citations(text, p["draft_id"])
             known = self.conn.execute("select category, source, scope from answers where id = %s", (p["answer_id"],)).fetchone()
             category, source, scope = known or ("open", "approved_draft", answers.scope_of(p["label"], job["company"], citations))
             p["answer_id"] = None if not final else answers.save(
@@ -255,6 +255,12 @@ class Nodes:
                 scope=scope, category=category, source=source, citations=citations)
         self._save_result(state, plan, edited=set(edits) | set(presets))
         return {"review": decision, "plan": plan, "status": "running", "error": None}
+
+    def _citations(self, text: str, draft_id: int | None) -> list[str]:
+        """改过的文字没有编号了，用草稿原来引用的：引用过这家公司 JD 的，改了也不能给别家用。"""
+        if draft_id is not None and not drafting.cited(text):
+            text = self.conn.execute("select text from drafts where id = %s", (draft_id,)).fetchone()[0]
+        return sorted(set(drafting.cited(text)))
 
     def _save_result(self, state: ApplyState, plan: dict[str, FieldPlan], edited: set[str] | None = None) -> None:
         """逐字段：类别、类型、是否被改、是否填上（§15 评估用）。不含任何值。"""

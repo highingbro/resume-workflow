@@ -12,6 +12,7 @@ import psycopg
 import streamlit as st
 
 from workflow import config, db
+from workflow.apply import queue
 
 FETCH_LOG = config.LOCAL_DIR / "fetch_pending.log"
 PLATFORMS = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workday": "Workday", "other": "公司官网"}
@@ -36,6 +37,10 @@ def connection() -> psycopg.Connection:
 def plain(text: str) -> str:
     """岗位里的文字按原样显示，不当成 Markdown：里面常有 $、*、_ 和方括号。"""
     return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|$~:])", r"\\\1", " ".join(text.split()))
+
+
+def badge(title: str, n: int) -> str:
+    return f"{title}（{n}）" if n else title
 
 
 # ---------- 后台补抓 ----------
@@ -95,6 +100,7 @@ def sidebar(conn: psycopg.Connection) -> None:
     process = _fetching().get("process")
     running = process is not None and process.poll() is None
     with st.sidebar:
+        st.caption(":green[● worker 正在运行]" if queue.online(conn) else ":gray[○ worker 没有运行]")
         st.metric("保留的岗位", kept)
         st.caption(f"还没读 JD：{unread}　待本机补抓：{local}")
         st.caption(f"上次岗位发现：{last.astimezone():%m-%d %H:%M}" if last else "还没有运行过岗位发现")
