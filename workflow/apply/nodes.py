@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TypedDict
 
 import psycopg
@@ -18,7 +19,7 @@ from playwright.sync_api import Page, sync_playwright
 from psycopg.types.json import Jsonb
 
 from workflow import config, tracker_bridge
-from workflow.apply import answers, classify, drafting
+from workflow.apply import answers, archive, classify, drafting
 from workflow.apply.fillers import base, greenhouse
 from workflow.apply.profile import Profile, custom_ref
 from workflow.jd.acquire import get_jd
@@ -26,7 +27,10 @@ from workflow.jd.fetch import JobGone, JobPageError
 from workflow.llm import client, usage
 
 FILLERS = {"greenhouse": greenhouse}             # Ashby 在第 3 周加；Lever 有 hCaptcha，不做
-TEXT_KINDS = ("text", "textarea")
+
+
+class SubmissionUnclear(RuntimeError):
+    """表单发出去过，但没看到确认页。流程停在 fill，由界面问我点过提交没有（worker.fail）。"""
 
 
 class FieldPlan(TypedDict):
@@ -52,7 +56,7 @@ class ApplyState(TypedDict):
     draft_attempts: dict[str, int]
     review: dict | None                          # 我的审核结果
     form_changed_count: int
-    fill_outcome: str | None                     # submitted / rejected / form_changed / not_submitted / blocked
+    fill_outcome: str | None                     # submitted / rejected / form_changed / not_submitted / blocked（unclear 不进状态，直接中断）
     status: str
     error: str | None
 
@@ -150,19 +154,22 @@ class Nodes:
                 if profile.value(own):
                     category, ref = "sensitive", own
                 elif category in ("open", "ask_user"):
-                    answer_id = answers.exact(self.conn, f["label"], job["company"], job["company_norm"])
+                    answer_id = answers.exact(self.conn, f["label"], job["company"], job["company_norm"], state["job_id"])
                     if answer_id is not None:
                         category = "known"
                     elif found is None:
                         unknown.append(f)
             plan[f["field_id"]] = {"field_id": f["field_id"], "label": f["label"], "category": category, "value_ref": ref,
                                    "answer_id": answer_id, "draft_id": None, "check_passed": None, "suggested": False, "fill_ok": None}
-        for field_id, (category, preset) in self._ask_llm(state, unknown, profile).items():
-            plan[field_id].update(category=category, value_ref=preset, suggested=preset is not None)
+        sorted_by_llm = self._ask_llm(state, unknown, profile)
+        for f in unknown:
+            # LLM 用不了或者漏掉的，不知道是不是个人信息：当成是，回答只存本机
+            category, preset = sorted_by_llm.get(f["field_id"], ("sensitive", None))
+            plan[f["field_id"]].update(category=category, value_ref=preset, suggested=preset is not None)
         return {"plan": plan, "pending": [], "draft_attempts": {}, "fill_outcome": None}
 
     def _ask_llm(self, state: ApplyState, fields: list[dict], profile: Profile) -> dict[str, tuple[str, str | None]]:
-        """LLM 用不了或回复不合格时返回空：这些字段留在 ask_user，由我回答。"""
+        """LLM 用不了或回复不合格时返回空，这些字段由我回答。"""
         if not fields:
             return {}
         result, replies, ok = {}, [], False
@@ -255,7 +262,10 @@ class Nodes:
             final, citations = drafting.strip_citations(text), self._citations(text, p["draft_id"])
             known = self.conn.execute("select category, source, scope from answers where id = %s", (p["answer_id"],)).fetchone()
             category, source, scope = known or ("open", "approved_draft", answers.scope_of(p["label"], job["company"], citations))
-            p["answer_id"] = None if not final else answers.save(
+            if not final:                            # 我清空了：留空，下次回到审核时草稿也不再出现
+                p.update(answer_id=None, draft_id=None)
+                continue
+            p["answer_id"] = answers.save(
                 self.conn, p["label"], final, company=job["company"], company_norm=job["company_norm"],
                 scope=scope, category=category, source=source, citations=citations)
         self._save_result(state, plan, edited=set(edits) | set(presets))
@@ -284,23 +294,13 @@ class Nodes:
             return {"status": "closed", "error": "岗位已关闭"}
         return {"status": "already_applied"} if self._applied(self._job(state)) else {"status": "running"}
 
-    def _values(self, state: ApplyState) -> dict[str, str]:
-        """每个字段要填的真实值。只在 fill 里用，不返回给流程。"""
-        profile = Profile.load()
-        values = {}
-        for field_id, p in state["plan"].items():
-            if value := profile.value(p["value_ref"]) if p["value_ref"] else \
-                    answers.text(self.conn, p["answer_id"]) if p["answer_id"] is not None else None:
-                values[field_id] = value
-        return values
-
     def fill(self, state: ApplyState) -> dict:
         """打开可见的浏览器，表单没变就按计划填好，停在提交按钮前，等我检查后自己点提交。"""
         filler = FILLERS[state["platform"]]
         self.conn.execute("update apply_runs set fill_started_at = now(), attention = null, user_marked_submitted_at = null where id = %s::uuid",
                           (state["run_id"],))
         with open_browser(headless=not self.show_browser) as page:
-            posts = base.Posts(filler.HOSTS)
+            posts = base.Posts(filler.SUBMIT_HOSTS)
             posts.watch(page)
             status, frame = filler.open_form(page, state["apply_url"])
             if (reason := base.blocked_reason(page, status)) or frame is None:
@@ -314,8 +314,10 @@ class Nodes:
             reminder = (f"已填好，请到浏览器里补上：{'、'.join(missing)}。检查后自己点提交" if missing else "已填好，请到浏览器里检查，然后自己点提交")
             self._update_run(state, attention=reminder)
             outcome = base.wait_for_submission(
-                page, posts, seconds=config.WAIT_SUBMIT_MINUTES * 60, marked=lambda: self._marked(state),
-                attention=lambda note: self._update_run(state, attention=note or reminder), form_present=lambda: filler.form_present(page))
+                page, posts, remind_after=config.WAIT_SUBMIT_MINUTES * 60, marked=lambda: self._marked(state),
+                attention=lambda note: self._remind(state, f"{reminder}。{note}" if note == base.STILL_OPEN else note or reminder), form_present=lambda: filler.form_present(page))
+        if outcome.result == "unclear":
+            raise SubmissionUnclear(outcome.reason)
         if outcome.result == "submitted":
             answers.mark_used(self.conn, [p["answer_id"] for p in plan.values() if p["answer_id"] is not None])
         status = {"submitted": "submitted", "rejected": "rejected"}.get(outcome.result, "running")
@@ -323,11 +325,12 @@ class Nodes:
 
     def _fill_fields(self, filler, page: Page, frame, state: ApplyState) -> tuple[dict[str, FieldPlan], list[str]]:
         """返回带 fill_ok 的计划，和要我手动补的字段名（没填上的，以及没有来源的必填项）。"""
-        values = self._values(state)
+        values = archive.values(self.conn, state["plan"])
         plan, missing = {k: dict(p) for k, p in state["plan"].items()}, []
         for f in state["fields"]:
             field_id, ok = f["field_id"], None
-            if field_id in values:
+            missing_file = f["type"] == "file" and field_id in values and not Path(values[field_id]).is_file()
+            if field_id in values and not missing_file:
                 for _ in range(config.FILL_ATTEMPTS):
                     try:
                         ok = filler.fill(page, frame, f, values[field_id])
@@ -335,13 +338,25 @@ class Nodes:
                         ok = False
                     if ok is not False:
                         break
+            if field_id in values:
                 plan[field_id]["fill_ok"] = bool(ok)
             if not ok and (field_id in values or f["required"]):
                 missing.append(f["label"][:60])
         return plan, missing
 
+    # 等我提交时数据库断了，不能把窗口关掉：我可能正在补写内容。连接不会自己恢复，等窗口关了、重启 worker 之后，界面会问我点过没有
     def _marked(self, state: ApplyState) -> bool:
-        return self.conn.execute("select user_marked_submitted_at is not null from apply_runs where id = %s::uuid", (state["run_id"],)).fetchone()[0]
+        try:
+            return self.conn.execute("select user_marked_submitted_at is not null from apply_runs where id = %s::uuid",
+                                     (state["run_id"],)).fetchone()[0]
+        except psycopg.OperationalError:
+            return False
+
+    def _remind(self, state: ApplyState, text: str) -> None:
+        try:
+            self._update_run(state, attention=text)
+        except psycopg.OperationalError:
+            pass
 
     # ---------- 转入手动清单 ----------
 

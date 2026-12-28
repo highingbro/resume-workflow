@@ -11,7 +11,7 @@ from workflow.apply import answers, private, queue
 from workflow.apply.classify import question_norm
 from workflow.apply.profile import Profile, ProfileError, save_custom
 
-SCOPES = {"global": "所有公司都适用", "company": "只适用这家公司"}
+SCOPES = {"global": "所有公司都适用", "company": "只适用这家公司", "private": "只存本机，所有公司都适用"}
 
 conn = common.connection()
 

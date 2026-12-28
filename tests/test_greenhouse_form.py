@@ -27,7 +27,7 @@ def page(browser):
     def answer(route):
         request = route.request
         if "greenhouse.io/submit" in request.url:
-            route.fulfill(status=428 if "after=code" in request.url else 200, body="{}")
+            route.fulfill(status=428 if "after=code" in request.url else 422 if "after=invalid" in request.url else 200, body="{}")
         elif "greenhouse.io" in request.url:
             route.fulfill(status=403 if "status=403" in request.url else 200, content_type="text/html", body=FORM)
         else:
@@ -81,6 +81,47 @@ def test_fill(page, tmp_path):
     assert page.locator(".select__single-value").count() == 4
 
 
+def test_fill_checks_what_the_page_shows(page, tmp_path):
+    """选了 Yes 页面却显示别的、文件被页面丢掉，都不能说成填好了。"""
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF")
+    _, frame = opened(page)
+    fields = {f["field_id"]: f for f in greenhouse.parse(page, frame)}
+    page.evaluate("""() => { document.getElementById('resume').addEventListener('change', e => { e.target.value = '' });
+        document.getElementById('first_name').addEventListener('input', e => { e.target.value = 'x' });
+        document.addEventListener('click', e => { if (e.target.getAttribute('role') === 'option')
+            setTimeout(() => document.querySelectorAll('.select__single-value').forEach(v => { v.innerText = 'No' }), 10) }) }""")
+    assert greenhouse.fill(page, frame, fields["question_1"], "Yes") is False and greenhouse.fill(page, frame, fields["question_1"], "No") is True
+    assert greenhouse.fill(page, frame, fields["resume"], str(resume)) is False and greenhouse.fill(page, frame, fields["first_name"], "Alex") is False
+
+
+@pytest.mark.parametrize("ending, expected", [
+    ("<div class='file-upload__filename'><p>resume.pdf</p></div>", True), ("<input id='resume' type='file'>", False), (None, None)])
+def test_upload_is_followed_to_the_end(page, tmp_path, monkeypatch, ending, expected):
+    """照真实页面的脚本写的：上传时只有进度条，成功后显示文件名，失败换回空的文件框，也可能一直卡着。"""
+    monkeypatch.setattr(greenhouse, "_UPLOAD_SECONDS", 2)
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF")
+    _, frame = opened(page)
+    fields = {f["field_id"]: f for f in greenhouse.parse(page, frame)}
+    page.evaluate("""ending => { const e = document.getElementById('resume'), group = e.closest('[role=group]');
+        e.addEventListener('change', () => { e.outerHTML = "<div role='progressbar' style='width:9px;height:9px'></div>";
+            if (ending) setTimeout(() => { group.querySelector('[role=progressbar]').outerHTML = ending }, 800) }) }""", ending)
+    assert greenhouse.fill(page, frame, fields["resume"], str(resume)) is expected
+
+
+def test_follow_up_questions_name_what_they_follow(page):
+    _, frame = opened(page, "?follow=1")
+    labels = [f["label"] for f in greenhouse.parse(page, frame) if f["type"] == "textarea"][1:]
+    assert labels == ["Worked here before? → If yes, please explain", "Any relatives here? → If yes, please explain"]
+
+
+@pytest.mark.parametrize("change", [{"label": "Other"}, {"required": False}, {"options": ["Yes"]}, {"type": "text"}, {"field_id": "x"}])
+def test_same_form_looks_at_everything(change):
+    planned = [{"field_id": "q", "label": "Q", "type": "select", "required": True, "options": ["Yes", "No"]}]
+    assert greenhouse.same_form(planned, [dict(planned[0])]) and not greenhouse.same_form(planned, [planned[0] | change])
+
+
 @pytest.mark.parametrize("query, reason", [("?status=403", "403"), ("?captcha=1", "reCAPTCHA"), ("?login=1", "登录"), ("", None)])
 def test_signals_that_stop_the_worker(page, query, reason):
     status, _ = opened(page, query)
@@ -88,8 +129,20 @@ def test_signals_that_stop_the_worker(page, query, reason):
     assert found is None if reason is None else reason in found
 
 
-def submit_and_wait(page, query, *, after=lambda note: None, marked=lambda: False, seconds=6):
-    posts, notes = base.Posts(("greenhouse.io",)), []
+def closes(page, after=0):
+    """界面上没有点「已提交」；第 after 次来问的时候，我把窗口关了。"""
+    asked = []
+
+    def marked():
+        asked.append(1)
+        if len(asked) > after and not page.is_closed():
+            page.close()
+        return False
+    return marked
+
+
+def submit_and_wait(page, query, *, after=lambda note: None, marked=lambda: False, remind_after=60):
+    posts, notes = base.Posts(greenhouse.SUBMIT_HOSTS), []
     posts.watch(page)
     opened(page, query)
     page.evaluate("() => document.querySelectorAll('[required]').forEach(e => { e.required = false })")
@@ -98,13 +151,68 @@ def submit_and_wait(page, query, *, after=lambda note: None, marked=lambda: Fals
     def attention(note):
         notes.append(note)
         after(note)
-    return base.wait_for_submission(page, posts, seconds=seconds, marked=marked, attention=attention,
+    return base.wait_for_submission(page, posts, remind_after=remind_after, marked=marked, attention=attention,
                                     form_present=lambda: greenhouse.form_present(page)), notes
 
 
-def test_confirmation_page(page):
-    outcome, notes = submit_and_wait(page, "")
+@pytest.mark.parametrize("query", ["", "?after=slow&jd=1", "?noid=1"])
+def test_confirmation_page(page, query):
+    """JD 里本来就有的 suspicious activity 不是拒收，确认页晚出来一会儿也认得。"""
+    outcome, notes = submit_and_wait(page, query)
     assert outcome.result == "submitted" and notes == []
+
+
+@pytest.mark.parametrize("query", ["?after=silent", "?after=stay&jd=1"])
+def test_sent_but_not_confirmed_is_never_called_not_submitted(page, query):
+    outcome, _ = submit_and_wait(page, query, marked=closes(page, 1))
+    assert outcome.result == "unclear" and "没有看到确认页" in outcome.reason
+
+
+@pytest.mark.parametrize("words", ["Thank you for applying.", "Your application was flagged as possible spam."])
+def test_words_alone_mean_nothing_without_a_request(page, words):
+    opened(page)
+    page.evaluate("w => setTimeout(() => { document.body.innerText = w }, 300)", words)
+    outcome = base.wait_for_submission(page, base.Posts(greenhouse.SUBMIT_HOSTS), remind_after=60, marked=closes(page, 1), attention=lambda note: None,
+                                       form_present=lambda: greenhouse.form_present(page))
+    assert outcome.result == "not_submitted"
+
+
+def test_form_error_is_not_a_rejection_or_a_submission(page):
+    outcome, _ = submit_and_wait(page, "?after=invalid&jd=1", marked=closes(page, 1))
+    assert outcome.result == "not_submitted"
+
+
+def test_form_without_an_id_is_still_there(page):
+    opened(page, "?noid=1")
+    assert greenhouse.form_present(page)
+    page.evaluate("() => document.querySelector('form').remove()")
+    assert not greenhouse.form_present(page)
+
+
+def test_which_requests_count():
+    class Request:
+        def __init__(self, url, method="POST"):
+            self.url, self.method = url, method
+
+    class Response:
+        def __init__(self, request, status):
+            self.request, self.url, self.status = request, request.url, status
+
+    def received(*statuses, url="https://boards.greenhouse.io/acme/jobs/1", method="POST"):
+        posts = base.Posts(greenhouse.SUBMIT_HOSTS)
+        for status in statuses:
+            request = Request(url, method)
+            posts._sent(request)
+            if status:
+                posts._add(Response(request, status))
+        return posts.maybe_received(0)
+    assert received(200) and received(302) and received(502) and received(None) and received(422, 200) and received(200, 422)
+    assert not received() and not received(428) and not received(422)
+    assert received(200, url="https://job-boards.greenhouse.io/acme/jobs/1") and received(200, url="https://job-boards.eu.greenhouse.io/acme/jobs/1")
+    assert not received(200, url="https://c.spl.greenhouse.io/com.snowplowanalytics.snowplow/tp2")                  # 页面自己发的统计
+    assert not received(200, method="GET") and not received(200, url="https://boards.greenhouse.io/cdn-cgi/x") and not received(200, url="https://s3.example/")
+    late = base.Posts(greenhouse.SUBMIT_HOSTS, seen=[(1.0, 200, "/x")], sent=[1.0])
+    assert not late.maybe_received(2.0) and late.statuses(2.0) == []               # 填表之前的请求不算
 
 
 def test_email_code_waits_for_me(page):
@@ -120,11 +228,14 @@ def test_rejected_by_the_platform(page):
     assert outcome.result == "rejected" and "spam" in outcome.reason
 
 
-def test_marked_closed_or_timed_out(page):
-    posts = base.Posts(("greenhouse.io",))
+def test_marked_closed_or_waiting_long(page):
+    posts = base.Posts(greenhouse.SUBMIT_HOSTS)
     opened(page)
     args = {"attention": lambda note: None, "form_present": lambda: True}
-    assert base.wait_for_submission(page, posts, seconds=5, marked=lambda: True, **args).result == "submitted"
-    assert base.wait_for_submission(page, posts, seconds=0.1, marked=lambda: False, **args).result == "not_submitted"
-    page.close()
-    assert base.wait_for_submission(page, posts, seconds=5, marked=lambda: False, **args).result == "not_submitted"
+    assert base.wait_for_submission(page, posts, remind_after=60, marked=lambda: True, **args).result == "submitted"
+    notes = []
+    args["attention"] = notes.append
+    assert base.wait_for_submission(page, posts, remind_after=0.1, marked=closes(page, 1), **args).result == "not_submitted"
+    assert notes == [base.STILL_OPEN]                                               # 等久了只提醒，窗口是我自己关的
+    assert base.wait_for_submission(page, posts, remind_after=60, marked=lambda: False, **args).result == "not_submitted"
+    assert base.wait_for_submission(page, posts, remind_after=60, marked=lambda: True, **args).result == "submitted"

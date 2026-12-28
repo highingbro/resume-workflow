@@ -28,9 +28,10 @@ from psycopg.rows import dict_row  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 
 from workflow import db, tracker_bridge  # noqa: E402
-from workflow.apply import drafting  # noqa: E402
+from workflow.apply import archive, drafting  # noqa: E402
 from workflow.apply.graph import build  # noqa: E402
-from workflow.apply.nodes import FILLERS, Nodes, initial_state  # noqa: E402
+from workflow.apply.nodes import FILLERS, Nodes, SubmissionUnclear, initial_state  # noqa: E402
+from workflow.apply.profile import ProfileError  # noqa: E402
 from workflow.apply.queue import HEARTBEAT_KEY, RETRY_FILL  # noqa: E402
 from workflow.llm import client, usage  # noqa: E402
 
@@ -115,8 +116,9 @@ def fail(conn: psycopg.Connection, graph, run_id: str, exc: Exception) -> None:
     """
     status = "interrupted" if "fill" in graph.get_state(thread(run_id)).next else "failed"
     detail = str(exc) if isinstance(exc, (tracker_bridge.TrackerUnavailable, RuntimeError)) and len(str(exc)) < 200 else ""
-    conn.execute("update apply_runs set status = %s, attention = null, error = %s where id = %s::uuid",
-                 (status, f"{type(exc).__name__}：{detail}" if detail else type(exc).__name__, run_id))
+    conn.execute("update apply_runs set status = %s, attention = %s, error = %s where id = %s::uuid",
+                 (status, detail if isinstance(exc, SubmissionUnclear) else None,
+                  f"{type(exc).__name__}：{detail}" if detail else type(exc).__name__, run_id))
 
 
 def step(conn: psycopg.Connection, graph) -> bool:
@@ -177,8 +179,14 @@ from jobs j where j.tracker_sync = 'pending'
 """
 
 
-def sync_tracker(conn: psycopg.Connection) -> None:
+def sync_tracker(conn: psycopg.Connection, graph) -> None:
+    """登记到 tracker。自动填表的先在本机存一份交了什么：不管是看到确认页，还是我在界面上确认的，都会经过这里。"""
     for kind, key, url, company, title, locations, at in conn.execute(_TO_REGISTER).fetchall():
+        if kind == "run":
+            try:
+                archive.save(conn, key, graph.get_state(thread(key)).values)
+            except (OSError, ProfileError) as exc:
+                say(f"没能存下提交的内容：{company} - {title}（{type(exc).__name__}）")
         try:
             result = tracker_bridge.register(url, company, title, "; ".join(locations[:3]) or "Unknown", at.astimezone().date())
         except tracker_bridge.TrackerUnavailable:
@@ -236,7 +244,7 @@ def main() -> int:
             recover(conn, graph)
             drafts_from = 0.0
             while True:
-                sync_tracker(conn)
+                sync_tracker(conn, graph)
                 if step(conn, graph):
                     continue
                 if time.monotonic() >= drafts_from:

@@ -114,7 +114,7 @@ def graduation_windows(text: str) -> tuple[list[tuple[int | None, int | None]], 
                     windows.append((first[0], None))
                 else:   # 「Spring 2028 or Fall 2027」：先写晚的也一样
                     lo, hi = min(first[0], (second or first)[0]), max(first[1], (second or first)[1])
-                    # 只写一个月份的（graduation date: May 2028）指的是那一届，3 月毕业的也算
+                    # 只写一个月份的（graduation date: May 2028）指的是那一届，差一两个月的也算
                     slack = _ONE_MONTH_SLACK if lo == hi else 0
                     windows.append((lo - slack, hi + slack))
     return windows, mentioned

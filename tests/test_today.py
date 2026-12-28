@@ -13,7 +13,7 @@ from workflow.llm import client
 from workflow.rank import direction, final
 from workflow.settings import JobCriteria
 
-CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=[], graduation="2028-03")
+CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=[], graduation="2028-06")
 JD = "Requirements\nStrong Python skills. Experience with Spark or SQL is required.\n" \
      + "We build data pipelines with the platform team every day. " * 12
 

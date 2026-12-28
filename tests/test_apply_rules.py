@@ -8,6 +8,7 @@ import yaml
 from workflow.apply import classify, drafting, options
 from workflow.apply.classify import by_rule, question_norm
 from workflow.apply.profile import Profile, ProfileError, custom_ref, save_custom
+from workflow.jd import clean
 from workflow.llm import client
 
 # ---------- 规则 ----------
@@ -17,7 +18,7 @@ from workflow.llm import client
     ("First Name*", "text", ("basic", "profile.first_name")), ("Preferred First Name", "text", ("basic", "profile.preferred_first_name")),
     ("Email", "text", ("basic", "profile.email")), ("Resume/CV", "file", ("basic", "profile.resumes")),
     ("LinkedIn Profile", "text", ("basic", "profile.linkedin")), ("School*", "select", ("basic", "profile.school")),
-    ("Degree", "select", ("basic", "profile.degree")), ("End date year*", "text", ("basic", "profile.grad_date#year")),
+    ("Degree", "select", ("basic", "profile.degree")),
     ("What is your expected graduation date?", "select", ("basic", "profile.grad_date")),
     ("Location (City)*", "select", ("basic", "profile.location")), ("Country", "select", ("basic", "profile.country")),
     ("Gender", "select", ("sensitive", "preset.eeo.gender")), ("Are you Hispanic/Latino?", "select", ("sensitive", "preset.eeo.race")),
@@ -30,6 +31,11 @@ from workflow.llm import client
     ("Education: End date year", "text", ("basic", "profile.grad_date#year")), ("Employment: End date year", "text", ("ask_user", None)),
     ("Education: School", "select", ("basic", "profile.school")), ("Physical Address", "text", ("basic", None)), ("Zip code", "text", ("basic", None)),
     ("Why Acme?", "textarea", ("open", None)), ("Describe a project you are proud of.", "textarea", ("open", None)),
+    # 问具体身份的：不管 LLM 用不用得了，都只存本机
+    ("Are you a U.S. citizen?", "select", ("sensitive", None)), ("What are your pronouns?", "text", ("sensitive", None)),
+    ("What is your current visa status?", "text", ("sensitive", None)), ("Please explain your visa sponsorship needs", "textarea", ("sensitive", None)),
+    ("Are you 18 years of age or older?", "select", ("sensitive", None)), ("Have you been convicted of a felony?", "textarea", ("sensitive", None)),
+    ("Do you hold a security clearance? → If yes, which level?", "text", ("sensitive", None)),
 ])
 def test_rules(label, kind, expected):
     assert by_rule(label, kind, "Acme") == expected
@@ -44,16 +50,44 @@ def test_rules(label, kind, expected):
     ('If you selected "other" in the school drop down, tell us where you go to school', "text", "Acme"),
     ("How did you hear about us (LinkedIn, website, other)?", "text", "Acme"), ("How did you hear about us? Please describe.", "textarea", "Acme"),
     ("If yes, please explain.", "textarea", "Acme"), ("Please enter your manager's name", "text", "Acme"),
-    ("Education: Start date year", "text", "Acme"), ("How do you address feedback?", "text", "Acme"), ("Gender", "text", "Acme"), ("Anything else?", "textarea", "Acme"),
+    ("Education: Start date year", "text", "Acme"), ("End date year*", "text", "Acme"), ("High school GPA", "text", "Acme"),
+    ("Emergency contact phone", "text", "Acme"), ("Manager's email", "text", "Acme"), ("Do you like snacks? → If yes, please explain", "textarea", "Acme"),
+    ("How will you reach us?", "select", "Acme"),
+     ("How do you address feedback?", "text", "Acme"), ("Gender", "text", "Acme"), ("Anything else?", "textarea", "Acme"),
 ])
 def test_not_guessed_by_rule(label, kind, company):
     """拿不准的不能被规则归成基本信息或敏感题（§10 的反例）。"""
     assert by_rule(label, kind, company) is None
 
 
-def test_questions_about_two_presets_are_asked():
-    label = "Are you authorized to work in the US without visa sponsorship?"
-    assert by_rule(label, "select", "Acme") == ("ask_user", None)
+@pytest.mark.parametrize("label", [
+    "Are you authorized to work in the US without visa sponsorship?",                                      # 同时问两件事
+    "Are you legally permitted to live and work in the US on a permanent basis without needing employer sponsorship?",
+    "Are you authorized to work in the United States on a full time basis without restriction?",
+    "What is your current work authorization status?", "Can you work here if we do not offer sponsorship?",
+])
+def test_presets_are_not_used_for_other_wordings(label):
+    """反着问的，预设的 Yes 和 No 正好相反；由我回答，只存本机。"""
+    assert by_rule(label, "select", "Acme") == ("sensitive", None)
+
+
+@pytest.mark.parametrize("label", [
+    "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?",
+    "Do you require employment authorization sponsorship now or in the future?", "Do you need immigration sponsorship?"])
+def test_the_usual_sponsorship_question_uses_the_preset(label):
+    assert by_rule(label, "select", "Acme") == ("sensitive", "preset.sponsorship")
+
+
+def test_questions_get_distinct_names():
+    def f(label, kind="text"):
+        return {"label": label, "type": kind}
+    fields = classify.name_questions([
+        f("If you like, say hi"), f("Worked here before?", "select"), f("If yes, please explain", "textarea"), f("If yes, where?"),
+        f("Any relatives here?", "select"), f("If yes, please explain", "textarea"), f("Summary"), f("summary*"),
+        f("Veteran Status", "select"), f("Veteran Status", "select")])
+    assert [x["label"] for x in fields] == [
+        "If you like, say hi", "Worked here before?", "Worked here before? → If yes, please explain", "Worked here before? → If yes, where?",
+        "Any relatives here?", "Any relatives here? → If yes, please explain", "Summary", "summary* (2)", "Veteran Status", "Veteran Status"]
 
 
 def test_question_norm():
@@ -88,8 +122,8 @@ def test_llm_only_sees_labels_and_only_suggests_known_presets(monkeypatch):
     ("Decline to self-identify", ["Male", "Female", "I don't wish to answer"], "I don't wish to answer"),
     ("Yes", ["Yes, I am authorized", "No"], "Yes, I am authorized"), ("Yes", ["Yes, with a visa", "Yes, as a citizen", "No"], None),
     ("No", ["Not sure", "Yes"], None), ("United States", ["United Kingdom +44", "United States +1"], "United States +1"),
-    ("Master of Science", ["Bachelor's Degree", "Master's Degree"], "Master's Degree"), ("2028-03", ["March 2028", "June 2028"], "March 2028"),
-    ("03", ["February", "March"], "March"), ("Springfield, IL, United States", ["Springfield, Ohio, United States", "Springfield, Illinois, USA"], "Springfield, Illinois, USA"),
+    ("Master of Science", ["Bachelor's Degree", "Master's Degree"], "Master's Degree"), ("2028-06", ["March 2028", "June 2028"], "June 2028"),
+    ("06", ["May", "June"], "June"), ("Springfield, IL, United States", ["Springfield, Ohio, United States", "Springfield, Illinois, USA"], "Springfield, Illinois, USA"),
     ("Example University, Springfield", ["Example University - Springfield"], "Example University - Springfield"),
     ("Example University", ["Example University - Springfield", "Example College"], None),        # 不选最接近的
 ])
@@ -106,7 +140,7 @@ profile:
   city: Springfield
   state: IL
   country: United States
-  grad_date: "2028-03"          # 年-月
+  grad_date: "2028-06"          # 年-月
   resumes:
     default: C:/r.pdf
     AI Engineering: C:/ai.pdf
@@ -124,7 +158,7 @@ def test_references(tmp_path):
     path.write_text(PROFILE, encoding="utf-8")
     p = Profile.load(path)
     assert (p.value("profile.full_name"), p.value("profile.location")) == ("Alex Doe", "Springfield, IL, United States")
-    assert (p.value("profile.grad_date#month"), p.value("profile.grad_date#year")) == ("03", "2028")
+    assert (p.value("profile.grad_date#month"), p.value("profile.grad_date#year")) == ("06", "2028")
     assert p.value("preset.salary") is None and p.value("profile.nothing.here") is None and p.value("preset.eeo") is None
     assert p.resume_ref("AI Engineering") == "profile.resumes.AI Engineering" and p.resume_ref("Backend") == p.resume_ref(None) == "profile.resumes.default"
     assert p.preset_refs() == ["preset.work_auth", "preset.eeo.gender"]
@@ -182,6 +216,26 @@ def test_supported_answer_passes():
 ])
 def test_unsupported_sentences_are_caught(text, problem):
     assert problem in problems(text)
+
+
+@pytest.mark.parametrize("text, only_job", [
+    ("I have 3 years of experience with Spark. [J7]", "3, Spark"), ("My background is in Spark. [F12][J7]", "Spark"),
+    ("The role asks for 3 years of Spark. [J7]", None), ("I built it in Python, and the role uses Spark. [F12][J7]", "Spark"),
+    ("I built it in Python over 40 PDFs. [F12]", None)])
+def test_job_requirements_are_not_my_experience(text, only_job):
+    sources = drafting.Sources("Acme", SOURCES.texts | {"J7": "You have 3+ years of experience with Spark."})
+    errors = [e["problem"] for e in drafting.check(text, sources, 500).errors]
+    assert errors == ([f"said about the applicant but only in the job description: {only_job}"] if only_job else [])
+
+
+def test_company_introduction_comes_first():
+    sections = [{"heading": "", "kind": "other", "text": "Acme makes tiny robots for schools."}, {"heading": "What you will do", "kind": "keep", "text": "x"},
+                {"heading": "About Acme", "kind": "drop", "text": "We were founded by two teachers in 2011."},
+                {"heading": "Benefits", "kind": "drop", "text": "Free lunch every day of the week."}]
+    about = clean.company_text(sections)
+    assert "robots" in about and "teachers" in about and "lunch" not in about
+    numbered = drafting.jd_sentences("Data Intern", "Acme", "You will build dashboards for schools.", about)
+    assert numbered["J1"].startswith("Acme makes") and numbered["J3"] == "You will build dashboards for schools."
 
 
 def test_length_limit_ignores_citations():

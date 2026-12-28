@@ -135,6 +135,47 @@ def test_personal_details_in_answers_stay_local(pages, db_conn, graph, site):   
     assert canary.scan_database(db_conn, canary.secrets(Profile.load())) == [] and db_conn.execute("select count(*) from answers").fetchone()[0] == 0
 
 
+def test_keep_an_answer_on_this_computer(pages, db_conn, graph, site):                       # noqa: F811
+    """程序没看出来是个人信息的，我可以自己选只存本机；答案库里不能改成带个人资料的。"""
+    _, run_id = queue(db_conn)
+    worker.step(db_conn, graph)
+    app = pages("questions.py")
+    app.text_input(key=f"q-{run_id}-shirt").set_value("Medium-private")
+    app.radio(key=f"scope-{run_id}-shirt").set_value("private")
+    app.selectbox(key=f"q-{run_id}-clear").set_value("None")
+    app.button(key=f"send-{run_id}").click().run()
+    sent = run(db_conn, run_id)["resume_value"]
+    assert not app.exception and "Medium" not in str(sent) and Profile.load().value(sent["shirt"]["value_ref"]) == "Medium-private"
+
+    db_conn.execute("insert into answers (question_text, question_norm, category, answer_text, scope, source) "
+                    "values ('Q', 'q', 'ask_user', 'old', 'global', 'user')")
+    app = pages("library.py")
+    for wrong, message in (("Mail zebulon.quark@example.test", "个人资料"), ("  ", "不能是空的")):
+        app.text_area(key="answer-text-1").set_value(wrong)
+        app.button(key="answer-save-1").click().run()
+        assert not app.exception and message in app.error[0].value
+    assert db_conn.execute("select answer_text from answers").fetchall() == [("old",)]
+
+
+def test_missing_resume_and_unclear_submission_are_explained(pages, db_conn, graph, site, llm, tmp_path):   # noqa: F811
+    _, run_id = queue(db_conn)
+    llm.presets = {"Security level held": "preset.sponsorship"}
+    to_review(db_conn, graph, run_id)
+    app = pages("review.py")
+    app.button(key=f"open-{run_id}").click().run()
+    assert "找不到这个文件" not in text(app) and "LLM 建议的，请核对" in text(app)
+    (tmp_path / "resume_data.pdf").unlink()
+    app.run()
+    assert "找不到这个文件" in text(app)
+    app.button(key="approve").click().run()
+    site.outcomes = [Outcome("unclear", "表单已经发出去了")]
+    worker.step(db_conn, graph)
+    app = pages("review.py")
+    assert "表单已经发出去了" in text(app) and "你点过提交吗" in text(app)
+    app.button(key=f"yes-{run_id}").click().run()
+    assert not app.exception and run(db_conn, run_id)["status"] == "submitted"
+
+
 def test_failed_draft_is_marked_and_applied_by_hand(pages, db_conn, graph, site, llm):       # noqa: F811
     job_id, run_id = queue(db_conn)
     llm.never_cites = True

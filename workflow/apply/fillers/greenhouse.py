@@ -3,7 +3,8 @@
 - 下拉框是 react-select：选项点开才有；国家、学校、城市这类很长或要联网搜索的，输入文字后再从候选项里选；
 - 简历是藏起来的文件框，直接设置文件；
 - 复选框一组一个 fieldset，标签在 legend 里；
-- 工作经历和教育经历两段里有同名的字段（End date year），标签前面加上 Employment: 或 Education: 来区分。
+- 工作经历和教育经历两段里有同名的字段（End date year），标签前面加上 Employment: 或 Education: 来区分；
+- 「如果是，请说明」这类跟着上一题走的，标签前面加上那道题。
 
 解析时只点开下拉框看选项，不填任何内容。所有字段 type 归为 text、textarea、select、checkbox、file 五种。
 """
@@ -17,14 +18,17 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Frame, Locator, Page
 
 from workflow import config
-from workflow.apply import options
+from workflow.apply import classify, options
 from workflow.apply.fillers import base
 from workflow.jd.fetch import api_url
 
 HOSTS = ("greenhouse.io",)
+# 提交发往这几个域名（2026-12-13 真实提交过一次）。同一个页面还会往 c.spl.greenhouse.io 发统计请求，简历传到 S3，都不是提交
+SUBMIT_HOSTS = ("boards.greenhouse.io", "boards.eu.greenhouse.io", "boards.anz.greenhouse.io")
 FORM = "form#application-form, form.application--form"
 _MENU = ".select__menu"
 _FIELD_TIMEOUT_MS = 5_000
+_UPLOAD_SECONDS = 20
 
 _READ = """form => {
   const clean = t => (t || '').replace(/\\s+/g, ' ').replace(/\\*\\s*$/, '').trim();
@@ -105,7 +109,7 @@ def parse(page: Page, frame: Frame) -> list[dict]:
             # 很长的，或者要输入才有候选项的，不存选项，填的时候再搜
             f["options"] = shown if len(shown) <= config.MAX_STORED_OPTIONS else []
             f["search"] = not f["options"]
-    return fields
+    return classify.name_questions(fields)
 
 
 def _open_menu(page: Page, frame: Frame, locator: str) -> list[str]:
@@ -136,11 +140,24 @@ def fill(page: Page, frame: Frame, field: dict, value: str) -> bool | None:
         return re.sub(r"\W", "", target.input_value()).endswith(re.sub(r"\W", "", value)[-10:])
     if field["type"] == "file":
         target.set_input_files(value, timeout=_FIELD_TIMEOUT_MS)
-        return True
+        return _uploaded(page, frame, field)
     if field["type"] == "checkbox":
         return _check(frame, field, value)
     results = [_select(page, frame, field, v) for v in (value.split("\n") if field["multi"] else [value])]
     return None if None in results else all(results)
+
+
+def _uploaded(page: Page, frame: Frame, field: dict) -> bool | None:
+    """等文件传完。页面在上传时把文件框换成进度条，成功后换成文件名，失败就换回空的文件框。一直没传完返回 None，由我处理。"""
+    group = frame.locator(f'[role=group][aria-labelledby="upload-label-{field["field_id"]}"]')
+    for _ in range(_UPLOAD_SECONDS * 2):
+        page.wait_for_timeout(500)
+        if group.locator(".file-upload__filename").count():
+            return True
+        if not group.get_by_role("progressbar").count():
+            box = frame.locator(field["locator"])
+            return bool(box.count() and box.evaluate("e => e.files.length"))
+    return None
 
 
 def _check(frame: Frame, field: dict, value: str) -> bool | None:
@@ -158,7 +175,19 @@ def _check(frame: Frame, field: dict, value: str) -> bool | None:
     return ok
 
 
+def _selected(frame: Frame, field: dict, chosen: str) -> bool:
+    """下拉框里显示的是不是要选的那一项。国家选完只显示国旗和区号，读不到名字，有显示就算。"""
+    control = frame.locator(".select__control").filter(has=frame.locator(field["locator"]))
+    try:
+        shown = [options.norm(t) for t in control.locator(".select__single-value, .select__multi-value").all_inner_texts()]
+    except PlaywrightError:
+        return False
+    return any(t == options.norm(chosen) or not re.search("[a-z]", t) for t in shown)
+
+
 def _select(page: Page, frame: Frame, field: dict, value: str) -> bool | None:
+    if field["multi"] and (done := options.match(value, field["options"])) and _selected(frame, field, done):
+        return True                                  # 重试时，选过的那几项已经不在菜单里了
     shown = _open_menu(page, frame, field["locator"])
     chosen = options.match(value, shown)
     if chosen is None and field.get("search"):
@@ -175,13 +204,8 @@ def _select(page: Page, frame: Frame, field: dict, value: str) -> bool | None:
     option: Locator = frame.locator(f"{_MENU} [role=option]").nth(_shown_options(frame).index(chosen))
     option.click(timeout=_FIELD_TIMEOUT_MS)
     page.wait_for_timeout(100)
-    # 国家选完只显示国旗和区号，读不到名字；其他的读回来核对
-    control = frame.locator(".select__control").filter(has=frame.locator(field["locator"]))
-    try:
-        return control.locator(".select__single-value, .select__multi-value").count() > 0
-    except PlaywrightError:
-        return False
+    return _selected(frame, field, chosen)
 
 
 def form_present(page: Page) -> bool:
-    return base.frames_with(page, f"{FORM.split(',')[0]} button[type=submit]") is not None
+    return base.frames_with(page, ", ".join(f"{form} button[type=submit]" for form in FORM.split(", "))) is not None

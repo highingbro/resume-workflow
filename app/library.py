@@ -5,11 +5,24 @@ from psycopg.rows import dict_row
 
 import common
 from common import plain
-from workflow.apply import answers
+from workflow.apply import answers, private
+from workflow.apply.profile import Profile, ProfileError
 
 SOURCES = {"user": "我回答的", "approved_draft": "批准过的草稿"}
 
 conn = common.connection()
+
+
+def refused(text: str) -> str | None:
+    """答案库在云端，写了姓名、邮箱这类个人资料的不能存进来。"""
+    if not text.strip():
+        return "回答不能是空的；不想再用就删除"
+    try:
+        found = private.contains(text, Profile.load())
+    except ProfileError as exc:
+        return f"没有保存：读不了 local/profile.yaml，没法检查有没有个人资料（{exc}）"
+    return "没有保存：里面有个人资料，而答案库存在云端。删掉这条，下次遇到这道题时选「只存本机」" if found else None
+
 
 st.title("答案库")
 if message := st.session_state.pop("saved", None):
@@ -23,11 +36,12 @@ for row in rows:
         with st.form(f"answer-{row['id']}", border=False):
             text = st.text_area("回答", row["answer_text"], key=f"answer-text-{row['id']}", height="content")
             if st.form_submit_button("保存", type="primary", key=f"answer-save-{row['id']}"):
-                if text.strip():
+                if problem := refused(text):
+                    st.error(problem)
+                else:
                     answers.update(conn, row["id"], text.strip())
                     st.session_state["saved"] = "已保存"
                     st.rerun()
-                st.error("回答不能是空的；不想再用就删除")
         with st.popover("删除"):
             st.write("确定删除？下次遇到这个问题会重新问你。")
             if st.button("确定删除", key=f"answer-delete-{row['id']}"):

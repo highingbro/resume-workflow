@@ -1,13 +1,15 @@
 """各平台填表代码共用的部分（§9、§14）：识别要我处理的挑战、等我点提交、判断提交结果。
 
 程序从不点提交、不碰验证码、不替我登录，也不用任何伪装或反检测手段。
-判断「已提交」分两步：先有发往平台自己域名的成功 POST，再看到确认页；只看文字会把申请表上的客套话当成确认页（实测过）。
+判断「已提交」分两步：先有发往平台提交域名的成功 POST，再看到确认页；只看文字会把申请表上的客套话当成确认页（实测过）。
+只有 POST、没看到确认页的，不能说成没提交：我会照着再投一次。这种情况记为 unclear，由界面问我点过没有。
 """
 
 from __future__ import annotations
 
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -35,28 +37,47 @@ _CONFIRMED_URL = re.compile(r"confirmation|thank", re.I)
 _REJECTED = re.compile(r"flagged as (possible )?spam|could not be submitted|unable to submit|error submitting|suspicious activity", re.I)
 
 VERIFY = "平台要求验证，请到弹出的浏览器窗口里处理（输入邮件验证码或完成验证码），处理完会继续等确认页"
+STILL_OPEN = "等了很久还没有看到提交。窗口会一直开着，你写的内容不会丢；不想投了就直接关掉窗口"
+_MARK_EVERY = 3                                      # 每隔几秒查一次界面上的「已提交」按钮，不用每秒都查云端数据库
 
 
 @dataclass
 class Outcome:
-    result: str                                      # submitted / rejected / not_submitted
+    result: str                                      # submitted / rejected / not_submitted / unclear
     reason: str = ""
 
 
 @dataclass
 class Posts:
-    """记下发往平台自己域名的 POST。只记时间、状态码和路径，不记内容。"""
+    """记下发往平台提交域名的 POST。只记时间、状态码和路径，不记内容。"""
     hosts: tuple[str, ...]
     seen: list[tuple[float, int, str]] = field(default_factory=list)
+    sent: list[float] = field(default_factory=list)  # 发出的时间，包括还没有回应的
 
     def watch(self, page: Page) -> None:
+        page.on("request", self._sent)
         page.on("response", self._add)
 
-    def _add(self, response) -> None:
-        parts = urlsplit(response.url)
+    def _ours(self, request) -> bool:
+        parts = urlsplit(request.url)
         # cdn-cgi 是 Cloudflare 的检测请求，不是提交
-        if response.request.method == "POST" and (parts.hostname or "").endswith(self.hosts) and "/cdn-cgi/" not in parts.path:
-            self.seen.append((time.monotonic(), response.status, parts.path))
+        return request.method == "POST" and (parts.hostname or "").endswith(self.hosts) and "/cdn-cgi/" not in parts.path
+
+    def _sent(self, request) -> None:
+        if self._ours(request):
+            self.sent.append(time.monotonic())
+
+    def _add(self, response) -> None:
+        if self._ours(response.request):
+            self.seen.append((time.monotonic(), response.status, urlsplit(response.url).path))
+
+    def statuses(self, since: float) -> list[int]:
+        return [status for at, status, _ in self.seen if at >= since]
+
+    def maybe_received(self, since: float) -> bool:
+        """平台有没有可能已经收下：回应是成功或服务器出错，或者发出去了还没等到回应。"""
+        statuses = self.statuses(since)
+        return any(200 <= s < 400 or s >= 500 for s in statuses) or sum(at >= since for at in self.sent) > len(statuses)
 
 
 def page_text(page: Page) -> str:
@@ -109,33 +130,47 @@ def blocked_reason(page: Page, status: int | None) -> str | None:
     return None
 
 
-def wait_for_submission(page: Page, posts: Posts, *, seconds: float, marked: Callable[[], bool], attention: Callable[[str | None], None],
+def _rejections(text: str) -> Counter[str]:
+    return Counter(m[0].lower() for m in _REJECTED.finditer(text))
+
+
+def wait_for_submission(page: Page, posts: Posts, *, remind_after: float, marked: Callable[[], bool], attention: Callable[[str | None], None],
                         form_present: Callable[[], bool]) -> Outcome:
-    """填好之后等我检查并点提交。marked 是界面上的「已提交」按钮，attention 把要我处理的提醒显示在界面上。"""
+    """填好之后等我检查并点提交，直到看到结果或者我关掉窗口。marked 是界面上的「已提交」按钮，attention 把要我处理的提醒显示在界面上。
+
+    等久了只提醒，不关窗口：我可能正在补写内容。
+    """
     started = time.monotonic()
     asked: str | None = None
-    while time.monotonic() - started < seconds:
+    already = _rejections(page_text(page))           # 职位描述里本来就有的「suspicious activity」不是平台的拒收提示
+    tick = -1
+    while True:
+        tick += 1
         try:
             page.wait_for_timeout(1000)
-            if marked():
+            if tick % _MARK_EVERY == 0 and marked():
                 return Outcome("submitted", "我在界面上确认的")
-            sent = [status for at, status, _ in posts.seen if at >= started]
+            sent = posts.statuses(started)
             challenge = visible_challenge(page)
             text = page_text(page)
             url = page.url
         except PlaywrightError:
-            return Outcome("submitted", "我在界面上确认的") if marked() else Outcome("not_submitted", "浏览器窗口关掉了")
+            if marked():
+                return Outcome("submitted", "我在界面上确认的")
+            if posts.maybe_received(started):
+                return Outcome("unclear", "窗口关掉之前，表单已经发出去了，但没有看到确认页")
+            return Outcome("not_submitted", "浏览器窗口关掉了")
         # Greenhouse 要求邮件验证码时，提交请求返回 428
         waiting = VERIFY if challenge or (sent and sent[-1] == 428) or (sent and _EMAIL_CODE_TEXT.search(text)) else None
         if any(200 <= status < 400 for status in sent) and not form_present() and \
                 (_CONFIRMED.search(text) or _CONFIRMED_URL.search(urlsplit(url).path)):
             return Outcome("submitted")
-        if sent and not waiting and _REJECTED.search(text):
-            return Outcome("rejected", _REJECTED.search(text)[0])
-        if waiting != asked:
-            attention(waiting)
-            asked = waiting
-    return Outcome("not_submitted", "等待提交超时")
+        if sent and not waiting and (new := _rejections(text) - already):
+            return Outcome("rejected", next(iter(new)))
+        note = waiting or (STILL_OPEN if time.monotonic() - started >= remind_after else None)
+        if note != asked:
+            attention(note)
+            asked = note
 
 
 def frames_with(page: Page, selector: str) -> Frame | None:

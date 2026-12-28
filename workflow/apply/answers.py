@@ -3,7 +3,7 @@
 新增只由 worker 写：ask_user 恢复后写我的回答，review 恢复后写批准过的草稿。敏感回答永远不进这里（表上也有约束）。
 - 问题规范化后完全相同：直接用，审核时标「来自答案库」；
 - 只是相似：给我看作建议，或给写草稿时作参考，不自动用；
-- 只适用某家公司的（如 Why X），不跨公司复用。
+- 只适用某家公司的（如 Why X），不跨公司复用；问「这个岗位」的，也不给同公司的别的岗位用。
 """
 
 from __future__ import annotations
@@ -15,23 +15,29 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from workflow import config
-from workflow.apply.classify import COMPANY, question_norm
+from workflow.apply.classify import COMPANY, FOLLOWS, question_norm
 from workflow.rag import embed
 
 _ABOUT_COMPANY = re.compile(r"\b(why|interest(s|ed)?|excite[sd]?|motivates?|draws|this (role|position|job|team|internship|company)|our|join)\b", re.I)
+_ABOUT_JOB = re.compile(r"\b(this|the) (role|position|job|internship|opportunity)\b", re.I)
 
 
 def scope_of(label: str, company: str, citations: list[str] | None = None) -> str:
-    """批准的草稿适用全局还是只适用这家公司：问的是这家公司，或者引用了它的 JD，就不能给别家用。"""
-    if COMPANY in question_norm(label, company) or _ABOUT_COMPANY.search(label):
+    """默认适用全局还是只适用这家公司：问的是这家公司、跟着上一题走、或者引用了它的 JD，就不能给别家用。"""
+    if FOLLOWS in label or COMPANY in question_norm(label, company) or _ABOUT_COMPANY.search(label):
         return "company"
     return "company" if any(c.startswith("J") for c in citations or []) else "global"
 
 
-def exact(conn: psycopg.Connection, label: str, company: str, company_norm: str) -> int | None:
-    """规范化后完全相同的问题。先找这家公司的，再找全局的。"""
-    row = conn.execute("select id from answers where question_norm = %s and (scope = 'global' or company_norm = %s) "
-                       "order by scope = 'company' desc limit 1", (question_norm(label, company), company_norm)).fetchone()
+def exact(conn: psycopg.Connection, label: str, company: str, company_norm: str, job_id: int) -> int | None:
+    """规范化后完全相同的问题。先找这家公司的，再找全局的。
+
+    问「这个岗位」的，只有这个岗位自己写过草稿的才能用：同公司另一个岗位的回答说的是另一份工作。
+    """
+    this_job = not _ABOUT_JOB.search(label) or conn.execute(
+        "select exists (select 1 from drafts where job_id = %s and question = %s)", (job_id, label)).fetchone()[0]
+    row = conn.execute("select id from answers where question_norm = %s and (scope = 'global' or (company_norm = %s and %s)) "
+                       "order by scope = 'company' desc limit 1", (question_norm(label, company), company_norm, this_job)).fetchone()
     return row[0] if row else None
 
 

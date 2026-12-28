@@ -67,6 +67,7 @@ _DROP = re.compile(
     r"about us|about the company|who we are|our company|our mission|benefits|perks|compensation|"
     r"pay range|salary|pay transparency|equal (?:employment )?opportunity|\beeo?\b|accommodation|privacy|"
     r"e-?verify|disclaimer|how to apply|application process|life at|why join|why work", re.I)
+_COMPANY = re.compile(r"^about\b|who we are|our (company|mission|values|story)|life at|why (join|work)", re.I)
 # 「保留」类里写任职要求的那些标题
 NEEDS = re.compile(r"qualif|requirement|skills|minimum|preferred|basic|nice.to.have|you have|you bring|"
                    r"you(?:'|’)?ll (?:need|bring)|looking for|who you are|about you|experience", re.I)
@@ -126,6 +127,11 @@ def clean_jd(text: str, max_chars: int) -> CleanJD:
     joined = joined.strip()
     return CleanJD(joined, [{"heading": h, "kind": kind, "text": body} for h, kind, body in sections],
                    hashlib.sha256(joined.encode("utf-8")).hexdigest())
+
+
+def company_text(sections: list[dict]) -> str:
+    """介绍公司的段落，写「为什么想来这家公司」时用：第一个标题之前的，和「About us」这类标题下面的。cleaned_text 里通常没有它们。"""
+    return "\n".join(s["text"] for s in sections if s["kind"] != "keep" and (not s["heading"] or _COMPANY.search(s["heading"])))
 
 
 def rule_text(sections: list[dict]) -> str:

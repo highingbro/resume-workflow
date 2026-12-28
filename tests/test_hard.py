@@ -1,12 +1,12 @@
 """第 4 阶段硬条件（§8）。每条规则都有应该过滤和不应该过滤的例子；句子是按真实 JD 写法改写的虚构句子，
-求职条件也是虚构的（毕业 2028-03）。"""
+求职条件也是虚构的（毕业 2028-06）。"""
 
 import pytest
 
 from workflow.extract import hard
 from workflow.settings import JobCriteria
 
-CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=["Spring 2027"], graduation="2028-03")
+CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=["Spring 2027"], graduation="2028-06")
 
 
 def check(text, terms=(), locations=("NYC",), title=""):

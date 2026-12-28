@@ -42,7 +42,7 @@ def norm(text: str) -> str:
 
 
 def _dates(value: str) -> set[str]:
-    """2028-03 的其他写法。单独的 03 也可能是月份下拉框里的 March。"""
+    """2028-06 的其他写法。单独的 06 也可能是月份下拉框里的 June。"""
     if found := re.fullmatch(r"(\d{4})-(\d{2})(?:-\d{2})?", value.strip()):
         year, month = found[1], int(found[2])
         name = _MONTHS[month - 1]

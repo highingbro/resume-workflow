@@ -14,8 +14,10 @@ from psycopg.types.json import Jsonb
 
 from workflow import config
 from workflow.apply import answers
+from workflow.apply.classify import COMPANY, mask_company
 from workflow.dedupe.normalize import words
 from workflow.extract.rules import find, load_taxonomy
+from workflow.jd import clean
 from workflow.llm import client, usage
 from workflow.rag import search
 
@@ -25,6 +27,9 @@ _CITE = re.compile(r"\[([A-Z]\d{1,3}(?:\s*,\s*[A-Z]\d{1,3})*)\]")
 _SENTENCE = re.compile(r"\S.*?(?:[.!?][\"')]*(?=\s|$|\[)(?:\s*\[[^\]]*\])*|\n|$)", re.S)
 _ABBREVIATION = re.compile(r"\b(e\.g|i\.e|etc|vs|inc|u\.s|dr|mr|ms)\.$", re.I)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*%?")
+_ABOUT_ME = re.compile(r"\bI\b(?!\.)|\b(?i:me|my|mine|myself)\b")
+_ABOUT_COMPANY = re.compile(rf"{COMPANY}|\b(this|our|the) (company|organi[sz]ation|mission)\b|\b(join|work (at|for|with)) us\b", re.I)
+_COMPANY_SENTENCES = 12
 
 
 @dataclass
@@ -74,6 +79,12 @@ def check(text: str, sources: Sources, limit: int) -> Checked:
             problems.append(f"cites ids that were not given: {', '.join(unknown)}")
         citations += [i for i in ids if i in sources.texts and i not in citations]
         support = " ".join(sources.texts[i] for i in ids if i in sources.texts)
+        if _ABOUT_ME.search(plain):                  # 说我自己的句子：数字和技能要出自经历卡片，JD 里要求的不等于我有的
+            mine = " ".join(sources.texts[i] for i in ids if i in sources.texts and not i.startswith("J"))
+            only_job = [n for n in _NUMBER.findall(plain) if n in _NUMBER.findall(support) and n not in _NUMBER.findall(mine)] + \
+                       [s for s in find(taxonomy.technical, plain) if s in find(taxonomy.technical, support) and s not in find(taxonomy.technical, mine)]
+            if only_job:
+                problems.append(f"said about the applicant but only in the job description: {', '.join(only_job)}")
         numbers = set(_NUMBER.findall(support))
         if missing := [n for n in _NUMBER.findall(plain) if n not in numbers]:
             problems.append(f"numbers not in the cited text: {', '.join(missing)}")
@@ -93,10 +104,11 @@ def check(text: str, sources: Sources, limit: int) -> Checked:
     return Checked(not errors, errors, citations)
 
 
-def jd_sentences(title: str, company: str, text: str) -> dict[str, str]:
-    """编了号的 JD 句子。J0 是职位名和公司名本身。"""
-    sentences = [s.strip(" -•*·\t") for s in re.split(r"(?<=[.!?])\s+|\n", text)]
-    chosen = list(dict.fromkeys(s for s in sentences if len(s) >= 25))[:config.JD_SENTENCES_MAX]
+def jd_sentences(title: str, company: str, text: str, about_company: str = "") -> dict[str, str]:
+    """编了号的 JD 句子。J0 是职位名和公司名本身；公司介绍（有的话）放在前面。"""
+    def sentences(block: str) -> list[str]:
+        return [s for s in (s.strip(" -•*·\t") for s in re.split(r"(?<=[.!?])\s+|\n", block)) if len(s) >= 25]
+    chosen = list(dict.fromkeys(sentences(about_company)[:_COMPANY_SENTENCES] + sentences(text)))[:config.JD_SENTENCES_MAX]
     return {"J0": f"The job is {title} at {company}."} | {f"J{i}": s[:300] for i, s in enumerate(chosen, 1)}
 
 
@@ -114,7 +126,7 @@ def user_message(question: str, limit: int, facts: dict[str, str], jd: dict[str,
 
 
 _JOB = """
-select j.id, j.title, j.company, coalesce(d.cleaned_text, ''),
+select j.title, j.company, coalesce(d.cleaned_text, ''), coalesce(d.sections, '[]'),
   coalesce((select array_agg(s) from (select distinct jsonb_array_elements_text(g) s from jd_extractions e, jsonb_array_elements(e.must_have) g
             where e.jd_hash = j.jd_hash) x), '{}'),
   coalesce(j.features->'rule_skills', '[]')
@@ -128,11 +140,12 @@ order by id desc limit 1
 
 
 def sources_for(conn: psycopg.Connection, job_id: int, question: str) -> tuple[Sources, dict[str, str], dict[str, str]]:
-    _, title, company, text, must, rule_skills = conn.execute(_JOB, (job_id,)).fetchone()
+    title, company, text, sections, must, rule_skills = conn.execute(_JOB, (job_id,)).fetchone()
     cards = search.facts(conn, question, must or rule_skills)
     facts = {c.id: " ".join(filter(None, [f"{c.title}" + (f" ({c.org}{', ' + c.period if c.period else ''})" if c.org else "") + ":", c.statement]))
              for c in cards}
-    jd = jd_sentences(title, company, text)
+    about_company = clean.company_text(sections) if _ABOUT_COMPANY.search(mask_company(question, company)) else ""
+    jd = jd_sentences(title, company, text, about_company)
     return Sources(company, facts | jd), facts, jd
 
 

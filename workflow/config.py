@@ -77,7 +77,7 @@ TRACKER_PYTHON = _read_setting("TRACKER_PYTHON", "")
 # ---------- 申请流程（§9、§10）----------
 POLL_SECONDS = 5               # worker 没有任务时隔多久再查一次队列
 WORKER_OFFLINE_SECONDS = 30    # 心跳超过这么久没更新，界面显示 worker 离线
-WAIT_SUBMIT_MINUTES = 30       # 填好之后等我点提交的时间上限，超过就回到审核
+WAIT_SUBMIT_MINUTES = 30       # 填好之后等我点提交，过了这么久提醒一次；窗口一直开着，等我自己关
 DRAFT_ATTEMPTS = 3             # 一道开放题最多写几次：第一次，加上没通过出处校验的 2 次重写
 FILL_ATTEMPTS = 3              # 一个字段最多填几次：第一次，加上失败后的 2 次重试
 FORM_CHANGES_ALLOWED = 1       # 填表时发现表单变了，最多重新做几次计划，再变就转手动

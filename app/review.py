@@ -3,6 +3,8 @@
 个人资料和预设的值从本机 profile.yaml 读出来显示，不经过云端。
 """
 
+from pathlib import Path
+
 import streamlit as st
 
 import common
@@ -64,7 +66,8 @@ def on_interrupted(run_id: str, submitted: bool) -> None:
 def interrupted(run: dict) -> None:
     with st.container(border=True):
         st.markdown(name(run))
-        st.markdown("上次填写中断，你点过提交吗？不确定的话，先查一下邮箱里有没有确认邮件。")
+        why = f"{plain(run['attention'])}。" if run["attention"] else "上次填写中断，"
+        st.markdown(f"{why}你点过提交吗？不确定的话，先查一下邮箱里有没有确认邮件。")
         with st.container(horizontal=True):
             st.button("点过，已提交", key=f"yes-{run['id']}", on_click=on_interrupted, args=(run["id"], True))
             st.button("没点过，重新填", key=f"no-{run['id']}", on_click=on_interrupted, args=(run["id"], False))
@@ -97,6 +100,8 @@ def choose_ref(row: dict, profile: Profile, key: str) -> str | None:
     ref = st.selectbox(row["label"], choices, choices.index(row["ref"]), format_func=lambda r: shown(profile, r), key=key, label_visibility="collapsed")
     if row["suggested"] and ref == row["ref"]:
         st.caption(":orange[这个预设是 LLM 建议的，请核对]")
+    if ref and row["type"] == "file" and not Path(profile.value(ref) or "").is_file():
+        st.caption(":red[本机找不到这个文件，填表时会空着。请改 profile.yaml 里的路径，或者把文件放回去]")
     if ref and row["options"] and row["type"] != "file":
         wanted = profile.value(ref) or ""
         found = [options.match(v, row["options"]) for v in (wanted.split("\n") if row["multi"] else [wanted])]
@@ -146,7 +151,7 @@ def review(run: dict) -> None:
                 st.caption("草稿和出处" if row["draft"]["check_passed"] else ":red[草稿没有通过出处校验，标红的句子请核对或改掉]")
                 drafts.show(row["draft"])
             else:
-                st.caption("没有写出草稿（LLM 用不了），请自己写")
+                st.caption("没有草稿（LLM 用不了，或者你清空过）。要填就自己写")
         if text != (row["text"] or ""):
             edits[row["field_id"]] = text.strip()
 

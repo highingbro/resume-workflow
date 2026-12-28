@@ -6,7 +6,7 @@ from workflow import config, fetch_pending, settings
 from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, JobRefusedForNow
 from workflow.settings import JobCriteria
 
-CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=[], graduation="2028-03")
+CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=[], graduation="2028-06")
 LONG = "Requirements: Python and SQL. " + "We build data pipelines with the platform team. " * 20
 
 

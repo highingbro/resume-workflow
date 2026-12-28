@@ -7,7 +7,7 @@ from workflow.settings import JobCriteria
 from workflow.sources.base import Posting
 
 CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=["Winter 2027", "Spring 2027"],
-                       graduation="2028-03", us_only=True)
+                       graduation="2028-06", us_only=True)
 
 
 def posting(**kw):

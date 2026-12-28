@@ -52,7 +52,7 @@ CLASSES = {"T-shirt size": "ask_user", "Security level held": "sensitive", "Favo
 
 class FakeSite:
     """假的 Greenhouse 填表模块：记下填了什么。"""
-    HOSTS = ("example.test",)
+    SUBMIT_HOSTS = ("example.test",)
 
     def __init__(self):
         self.form, self.status, self.present, self.filled, self.outcomes, self.changes = FORM, 200, True, {}, [Outcome("submitted")], []
@@ -90,7 +90,7 @@ class FakeLLM:
     """分类按表回答；草稿第一稿没有出处，第二稿合格。"""
 
     def __init__(self):
-        self.calls, self.down, self.never_cites = [], False, False
+        self.calls, self.down, self.never_cites, self.presets = [], False, False, {}
 
     def __call__(self, system, user, **kwargs):
         if self.down:
@@ -98,7 +98,7 @@ class FakeLLM:
         self.calls.append(user)
         if "sort questions" in system:
             fields = json.loads(user[user.index("["):user.rindex("]") + 1]) if '"label"' in user else []
-            result = [{"id": f["id"], "category": CLASSES[f["label"]], "preset": None} for f in fields]
+            result = [{"id": f["id"], "category": CLASSES[f["label"]], "preset": self.presets.get(f["label"])} for f in fields]
             text = json.dumps({"fields": result})
         else:
             text = "I built it. [F01]" if "failed these checks" in user and not self.never_cites else "I built it."
@@ -108,10 +108,13 @@ class FakeLLM:
 @pytest.fixture
 def db_conn(migrated_db, one_card, monkeypatch, tmp_path):
     profile = tmp_path / "profile.yaml"
-    profile.write_text(PROFILE, encoding="utf-8")
+    profile.write_text(PROFILE.replace("C:/zq", tmp_path.as_posix()), encoding="utf-8")
+    for name in ("resume_general.pdf", "resume_data.pdf"):
+        (tmp_path / name).write_bytes(b"%PDF")
     monkeypatch.setattr(config, "PROFILE_PATH", profile)
     monkeypatch.setattr(config, "LOCAL_DIR", tmp_path)
     monkeypatch.setattr(config, "TRACKER_DB_PATH", str(tmp_path / "tracker.db"))
+    monkeypatch.setattr(config, "TRACKER_REPO_DIR", "")                     # 没填路径：登记不会真的运行
     monkeypatch.setattr(tracker_bridge, "SYNC_LOG", tmp_path / "tracker_sync.log")
     with sqlite3.connect(tmp_path / "tracker.db") as t:
         t.execute("create table if not exists applications (company text, role text, url text, apply_url text, ats text, external_id text)")
@@ -189,7 +192,7 @@ def to_review(conn, graph, run_id):
     assert run(conn, run_id)["status"] == "waiting_review", run(conn, run_id)["error"]
 
 
-def test_whole_application(db_conn, graph, site, llm, monkeypatch):
+def test_whole_application(db_conn, graph, site, llm, tmp_path):
     job_id, run_id = queue(db_conn)
     assert worker.step(db_conn, graph) and not worker.step(db_conn, graph)         # 停下来等我，不会被再次认领
     r = run(db_conn, run_id)
@@ -208,7 +211,7 @@ def test_whole_application(db_conn, graph, site, llm, monkeypatch):
     worker.step(db_conn, graph)
     r = run(db_conn, run_id)
     assert (r["status"], r["tracker_sync"], r["error"]) == ("submitted", "pending", None) and r["submitted_at"] and r["fill_started_at"]
-    assert site.filled == {"name": "Zebulon", "mail": "zebulon.quark@example.test", "cv": "C:/zq/resume_data.pdf", "visa": "Nope-7731",
+    assert site.filled == {"name": "Zebulon", "mail": "zebulon.quark@example.test", "cv": f"{tmp_path.as_posix()}/resume_data.pdf", "visa": "Nope-7731",
                            "shirt": "Large", "clear": "Level-Zeta-5519", "why": "I built it."}
     assert r["review_result"]["fields"]["shirt"] == {"category": "known", "type": "text", "required": True, "edited": True,
                                                      "check_passed": None, "filled": True}
@@ -220,6 +223,18 @@ def test_whole_application(db_conn, graph, site, llm, monkeypatch):
     assert canary.scan_database(db_conn, canary.secrets(Profile.load())) == []
     db_conn.execute("update apply_runs set error = 'called (555) 010-7788'")
     assert [(h.where, h.ref) for h in canary.scan_database(db_conn, canary.secrets(Profile.load()))] == [("apply_runs", "profile.phone")]
+
+    # 本机存了一份交了什么；登记失败再试时不重写
+    worker.sync_tracker(db_conn, graph)
+    saved, = (tmp_path / "submitted").glob("*.md")
+    text = saved.read_text(encoding="utf-8")
+    for piece in ("Acme - Intern 1", "zebulon.quark@example.test", "Nope-7731", "Large", "I built it.", "resume_data.pdf", "cares about ranking quality"):
+        assert piece in text
+    assert "**Favorite color**\n\n（程序没有填）" in text
+    saved.write_text("mine", encoding="utf-8")
+    db_conn.execute("update apply_runs set tracker_sync = 'pending'")
+    worker.sync_tracker(db_conn, graph)
+    assert saved.read_text(encoding="utf-8") == "mine" and len(list((tmp_path / "submitted").iterdir())) == 1
 
     # 第二家公司：同一个问题不用再问，私密回答也找得到；Why X 不跨公司
     llm.calls.clear()
@@ -235,14 +250,21 @@ def test_whole_application(db_conn, graph, site, llm, monkeypatch):
 def test_not_submitted_goes_back_to_review_then_abandon(db_conn, graph, site, llm):
     job_id, run_id = queue(db_conn)
     to_review(db_conn, graph, run_id)
-    site.outcomes = [Outcome("not_submitted", "等待提交超时")]
+    site.outcomes = [Outcome("not_submitted", "浏览器窗口关掉了"), Outcome("not_submitted", "浏览器窗口关掉了")]
     site.fill_result = {"visa": None}
     send(db_conn, run_id, "reviewed", {"action": "approve", "edits": {"why": ""}, "presets": {"visa": "preset.eeo.gender"}})
     worker.step(db_conn, graph)
     r = run(db_conn, run_id)
-    assert r["status"] == "waiting_review" and "等待提交超时" in r["attention"] and r["submitted_at"] is None
+    assert r["status"] == "waiting_review" and "浏览器窗口关掉了" in r["attention"] and r["submitted_at"] is None
     assert site.filled["visa"] == "Prefer-not-8842" and "why" not in site.filled                   # 换用了预设；清空的不填
     assert r["review_result"]["fields"]["visa"]["filled"] is False and r["review_result"]["fields"]["why"]["edited"]
+    # 清空过的草稿不会在第二次审核时又冒出来
+    state = queue_ui.load_state(graph.checkpointer.conn, run_id)
+    why = next(r for r in queue_ui.rows(db_conn, state, Profile.load()) if r["field_id"] == "why")
+    assert why["text"] is None and why["draft"] is None
+    send(db_conn, run_id, "reviewed", {"action": "approve", "edits": {}, "presets": {}})
+    worker.step(db_conn, graph)
+    assert "why" not in site.filled
     send(db_conn, run_id, "reviewed", {"action": "abandon"})
     worker.step(db_conn, graph)
     assert run(db_conn, run_id)["status"] == "abandoned" and run(db_conn, run_id)["tracker_sync"] is None
@@ -309,6 +331,107 @@ def test_stopped_while_filling_asks_before_retrying(db_conn, graph, site, llm):
     assert run(db_conn, run_id)["status"] == "submitted"
 
 
+def test_sent_without_a_confirmation_page_asks_me(db_conn, graph, site, llm, tmp_path):
+    """表单发出去过就不能说「没有提交」：停下来问我。我说点过，就照常登记、存一份。"""
+    _, run_id = queue(db_conn)
+    to_review(db_conn, graph, run_id)
+    site.outcomes = [Outcome("unclear", "表单已经发出去了")]
+    send(db_conn, run_id, "reviewed", {"action": "approve"})
+    worker.step(db_conn, graph)
+    r = run(db_conn, run_id)
+    assert (r["status"], r["attention"]) == ("interrupted", "表单已经发出去了") and not worker.step(db_conn, graph)
+    assert queue_ui.confirm_submitted(db_conn, run_id)
+    worker.sync_tracker(db_conn, graph)
+    assert "I built it." in next((tmp_path / "submitted").glob("*.md")).read_text(encoding="utf-8")
+
+
+def test_checks_right_before_filling(db_conn, graph, site, llm):
+    """批准之后、填表之前再查一次：岗位关了，或者在别处投过了，都不填。"""
+    def approved(n, company):
+        _, run_id = queue(db_conn, n, company=company)
+        to_review(db_conn, graph, run_id)
+        send(db_conn, run_id, "reviewed", {"action": "approve"})
+        return run_id
+    closed = approved(1, "Acme")
+    site.jd = lambda: (_ for _ in ()).throw(JobGone("gone"))
+    worker.step(db_conn, graph)
+    site.jd = lambda: None
+    applied = approved(2, "Globex")
+    with sqlite3.connect(config.TRACKER_DB_PATH) as t:
+        t.execute("insert into applications (company, role) values ('Globex', 'Intern 2')")
+    t.close()
+    worker.step(db_conn, graph)
+    assert [run(db_conn, r)["status"] for r in (closed, applied)] == ["closed", "abandoned"] and site.filled == {}
+
+
+def test_submitted_job_cannot_be_queued_again(db_conn):
+    """数据库本身就不允许：同一岗位提交过之后，不能再有第二份申请。"""
+    job_id, _ = queue(db_conn)
+    db_conn.execute("update apply_runs set status = 'submitted'")
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        db_conn.execute("insert into apply_runs (job_id) values (%s)", (job_id,))
+
+
+def test_unreadable_tracker_stops_the_application(db_conn, graph, site, llm, monkeypatch):
+    """读不了 tracker 就没法查重，不能当成没投过。"""
+    monkeypatch.setattr(config, "TRACKER_DB_PATH", "")
+    _, run_id = queue(db_conn)
+    worker.step(db_conn, graph)
+    assert run(db_conn, run_id)["status"] == "failed" and "TRACKER_DB_PATH" in run(db_conn, run_id)["error"]
+
+
+def test_missing_resume_does_not_stop_filling(db_conn, graph, site, llm, tmp_path, monkeypatch):
+    _, run_id = queue(db_conn)
+    to_review(db_conn, graph, run_id)
+    (tmp_path / "resume_data.pdf").unlink()
+    site.outcomes = [Outcome("not_submitted", "x")]
+    reminders = []
+
+    def wait(*args, **kwargs):
+        for note in (None, nodes.base.STILL_OPEN, nodes.base.VERIFY):
+            kwargs["attention"](note)
+            reminders.append(run(db_conn, run_id)["attention"])
+        return site.wait(*args, **kwargs)
+    monkeypatch.setattr(nodes.base, "wait_for_submission", wait)
+    send(db_conn, run_id, "reviewed", {"action": "approve"})
+    worker.step(db_conn, graph)
+    assert run(db_conn, run_id)["status"] == "waiting_review" and "cv" not in site.filled and site.filled["name"] == "Zebulon"
+    assert "Resume/CV" in reminders[0] and "Resume/CV" in reminders[1] and nodes.base.STILL_OPEN in reminders[1] and reminders[2] == nodes.base.VERIFY
+    assert run(db_conn, run_id)["review_result"]["fields"]["cv"]["filled"] is False
+
+
+def test_lost_database_does_not_close_the_window(migrated_db):
+    """等我提交时断网：查「已提交」和写提醒都不能抛错，不然浏览器会被关掉。"""
+    with psycopg.connect(migrated_db, autocommit=True) as c:
+        waiting = nodes.Nodes(c)
+    assert c.closed and waiting._marked({"run_id": "x"}) is False and waiting._remind({"run_id": "x"}, "hi") is None
+
+
+def test_answers_follow_their_question_company_and_job(db_conn, graph, site, llm):
+    """跟随题带着上一题，两处各答各的，也不用到别的公司；问「这个岗位」的，换了岗位要重新写。"""
+    explain = "Worked here? → If yes, please explain", "Relatives here? → If yes, please explain"
+    site.form = [field("a", explain[0], "textarea"), field("b", explain[1], "textarea"), field("role", "Why this role?", "textarea")]
+    CLASSES.update(dict.fromkeys(explain, "ask_user"))
+    _, first = queue(db_conn, 1)
+    worker.step(db_conn, graph)
+    scopes = {q["field_id"]: answers.scope_of(q["label"], "Acme") for q in run(db_conn, first)["pending_questions"]}
+    assert scopes == {"a": "company", "b": "company"}
+    send(db_conn, first, "answered", {"a": {"text": "In 2025", "scope": "company"}, "b": {"text": "My cousin", "scope": "company"}})
+    worker.step(db_conn, graph)
+    send(db_conn, first, "reviewed", {"action": "approve", "edits": {"role": "Because of the first job."}})
+    worker.step(db_conn, graph)
+    assert site.filled == {"a": "In 2025", "b": "My cousin", "role": "Because of the first job."}
+
+    _, same_company = queue(db_conn, 2)
+    worker.step(db_conn, graph)
+    plan = graph.get_state(worker.thread(same_company)).values["plan"]
+    assert run(db_conn, same_company)["status"] == "waiting_review" and plan["role"]["answer_id"] is None and plan["role"]["draft_id"]
+    assert plan["a"]["answer_id"] and plan["a"]["answer_id"] != plan["b"]["answer_id"]
+    _, other = queue(db_conn, 3, company="Globex")
+    worker.step(db_conn, graph)
+    assert {q["field_id"] for q in run(db_conn, other)["pending_questions"]} == {"a", "b"}
+
+
 def test_recover_after_a_crash(db_conn, graph, site, llm, migrated_db):
     _, filling = queue(db_conn, 1)
     to_review(db_conn, graph, filling)
@@ -355,7 +478,7 @@ def test_without_llm_everything_unknown_is_mine(db_conn, graph, site, llm):
     _, run_id = queue(db_conn)
     llm.down = True
     worker.step(db_conn, graph)
-    assert {q["field_id"] for q in run(db_conn, run_id)["pending_questions"]} == {"shirt", "clear"}
+    assert {q["field_id"]: q["private"] for q in run(db_conn, run_id)["pending_questions"]} == {"shirt": True, "clear": True}    # 分不清的只存本机
     answer(db_conn, run_id)
     worker.step(db_conn, graph)
     assert run(db_conn, run_id)["status"] == "waiting_review" and db_conn.execute("select count(*) from drafts").fetchone()[0] == 0
@@ -389,12 +512,17 @@ def test_library_scopes(db_conn, one_card):
 
     everywhere = save("T-shirt size?", "M", "global")
     here = save("T-shirt size", "L", "company")
-    assert answers.exact(db_conn, "T-Shirt Size", "Acme", "acme") == here and answers.exact(db_conn, "T-shirt size", "Globex", "globex") == everywhere
+
+    def exact(label, company):
+        return answers.exact(db_conn, label, company, company.lower(), 1)
+    assert exact("T-Shirt Size", "Acme") == here and exact("T-shirt size", "Globex") == everywhere
     assert save("T-shirt size", "XL", "global") == everywhere and answers.text(db_conn, everywhere) == "XL"            # 只留一条，后写的覆盖
-    assert answers.exact(db_conn, "Shirt size", "Acme", "acme") is None and len(answers.similar(db_conn, "Shirt size", "Acme")) == 2
+    assert exact("Shirt size", "Acme") is None and len(answers.similar(db_conn, "Shirt size", "Acme")) == 2
     assert answers.similar(db_conn, "Shirt size", "Acme", source="approved_draft") == []
     assert answers.scope_of("Why Acme?", "Acme") == answers.scope_of("Describe a project", "Acme", ["F1", "J2"]) == "company"
     assert answers.scope_of("Describe a project you are proud of", "Acme", ["F1"]) == "global"
+    save("Can you get to this position's office?", "Yes", "company"), save("Is the role a fit?", "Yes", "global")
+    assert exact("Can you get to this position's office?", "Acme") is None and exact("Is the role a fit?", "Acme")      # 我选了所有公司都适用的照用
 
 
 # ---------- 登记和手动草稿 ----------
@@ -413,7 +541,7 @@ print("done")
 """
 
 
-def test_registering_with_the_tracker(db_conn, tmp_path, monkeypatch):
+def test_registering_with_the_tracker(db_conn, graph, tmp_path, monkeypatch):
     folder = tmp_path / "repo"
     (folder / "tracker").mkdir(parents=True)
     (folder / "tracker" / "__init__.py").touch()
@@ -430,13 +558,13 @@ def test_registering_with_the_tracker(db_conn, tmp_path, monkeypatch):
 
     for mode, expected in (("locked", ("pending", "pending")), ("silent", ("failed", "failed"))):
         (folder / "mode").write_text(mode)
-        worker.sync_tracker(db_conn)
+        worker.sync_tracker(db_conn, graph)
         assert state() == expected
     assert "Globex - Intern 2" in (tmp_path / "tracker_sync.log").read_text(encoding="utf-8")
     db_conn.execute("update apply_runs set tracker_sync = 'pending'")
     db_conn.execute("update jobs set tracker_sync = 'pending' where id = %s", (by_hand,))
     (folder / "mode").write_text("ok")
-    worker.sync_tracker(db_conn)
+    worker.sync_tracker(db_conn, graph)
     assert state() == ("done", "done")
     (folder / "mode").write_text("silent")
     assert tracker_bridge.register("https://example.test/1", "Acme", "Intern 1", "x", date.today()) == "done"         # 已经有了就不再登记

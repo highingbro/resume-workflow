@@ -56,7 +56,19 @@ _CONTACT = re.compile(r"^((your|home|physical|mailing|street|current|permanent|r
 # 「输入姓名表示确认」：填姓名。声明的内容我在审核页看，批准之后才会填
 _SIGNATURE = re.compile(r"\b(typ(e|ing)|enter(ing)?|sign(ing)?|print(ing)?)\b.{0,30}\b(my|your) (full |legal )*name\b|^(electronic |e-?)?signature\b", re.I)
 _SOURCE = re.compile(r"\b(how|where) did you (first )?(hear|find|learn)\b", re.I)     # 从哪里知道我们的：不是开放题
-_FOLLOW_UP = re.compile(r"^(if|please specify|other\b)", re.I)                       # 「如果上一题选了 X」：跟着别的题走
+# 「如果上一题选了 X」：跟着别的题走，单看这一句不知道在问什么
+_FOLLOW_UP = re.compile(r"^(if|other|please specify)\b|^(please )?(explain|elaborate)\W*$|\b(above|previous) question\b", re.I)
+FOLLOWS = " → "                 # 跟随题的写法：「上一题 → 如果是，请说明」
+_PREVIOUS_MAX = 200
+# 预设是按「你需要担保吗」「你可以合法工作吗」来写的。反着问、有附加条件、问具体是哪种身份的，不能套用
+_OTHER_WORDING = re.compile(r"\bwithout\b|\bnot\b|n['’]t\b|\bpermanent|\bunrestricted\b|\btemporar|^(if|what|which)\b", re.I)
+# 身份、法律状态这类个人信息：不管 LLM 用不用得了，都由我回答，只存本机。前一组任何题型都算；后一组在选择题里有预设，这里只管文本框
+_STATUS = re.compile(r"\bcitizen(s|ship)?\b|\bnationalit(y|ies)\b|\bnational origin\b|\bforeign national\b|\bexport[- ]controls?\b|\bitar\b|"
+                     r"\b(security|government|secret) clearances?\b|\bpronouns?\b|\bsexual orientation\b|\btransgender\b|\blgbt|"
+                     r"\bconvict(ed|ions?)\b|\bcriminal\b|\bfelony\b|\b(visa|immigration|residency) (status|type|category)\b|\breligio(n|us)\b|"
+                     r"\b(at least 18|18 years)\b|\bhow old are you\b|\byour age\b|\bage (range|group)\b|\bmarital status\b|\bpregnan", re.I)
+_STATUS_IN_TEXT = re.compile(r"\b(sponsorship|visa|disabilit(y|ies)|accommodations?)\b", re.I)
+_SOMEONE_ELSE = re.compile(r"\b(emergency|references?|referr(al|er|ed)|manager|supervisor|recruiter|parent|guardian|spouse|high school|gpa)\b", re.I)
 _YES_NO = re.compile(r"^(are|do|does|did|have|has|will|would|can|could|is|may) ", re.I)      # 问是不是，不是问学校、学位本身
 _BASIC_MAX_WORDS = 8            # 基本信息的标签都很短；整句的问题里提到 school、degree 不算
 
@@ -79,24 +91,51 @@ def question_norm(label: str, company: str) -> str:
     return " ".join(re.findall(r"<company>|[a-z0-9+#']+", masked))
 
 
+def name_questions(fields: list[dict]) -> list[dict]:
+    """让每道题单看标签就分得清，答案才不会用错地方：跟随题前面加上它跟着的那道题；同名的文本框编上号。
+
+    同名的选择题不用管：那是同一道题出现了两次（比如自愿披露的那一段），用的是同一个预设。
+    """
+    previous, seen = "", set()
+    for f in fields:
+        if _FOLLOW_UP.search(f["label"]) and previous:
+            f["label"] = f"{previous[:_PREVIOUS_MAX]}{FOLLOWS}{f['label']}"
+        else:
+            previous = f["label"]
+        if f["type"] in TEXT | {"textarea"}:
+            label, n = f["label"], 1
+            while (key := question_norm(f["label"], "")) in seen:
+                n += 1
+                f["label"] = f"{label} ({n})"
+            seen.add(key)
+    return fields
+
+
 def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | None:
-    """返回 (类别, 引用)；规则认不出返回 None。(basic, None) 是 profile.yaml 里没有的个人信息，要问我。"""
-    text = " ".join(mask_company(label, company).replace("*", " ").split()).strip(" :?")
+    """返回 (类别, 引用)；规则认不出返回 None。(basic, None) 和 (sensitive, None) 是没有现成答案的个人信息：问我，只存本机。"""
+    whole = " ".join(mask_company(label, company).replace("*", " ").split())
+    text = whole.rsplit(FOLLOWS, 1)[-1].strip(" :?")
     if text.startswith("Employment: "):          # 工作经历的起止时间不能用毕业时间填
         return "ask_user", None
-    text = text.removeprefix("Education: ")
-    if kind in TEXT | {"textarea"} and _CONTACT.search(text):
-        return "basic", None
+    education, text = text.startswith("Education: "), text.removeprefix("Education: ")
+    if kind in TEXT | {"textarea"}:
+        if _CONTACT.search(text):
+            return "basic", None
+        if _STATUS.search(whole) or _STATUS_IN_TEXT.search(whole):
+            return "sensitive", None
     if kind == "textarea":                       # 大段文本框不会是基本信息或敏感题
         return ("open", None) if OPEN.search(text) and not _FOLLOW_UP.search(text) and not _SOURCE.search(text) else None
     hits = [ref for pattern, (ref, kinds) in SENSITIVE.items() if kind in kinds and re.search(pattern, text, re.I)]
-    if len(hits) == 1:
-        return "sensitive", hits[0]
     if hits:                                     # 「不需要担保就能合法工作吗」同时问两件事，不能套用其中一个预设
-        return "ask_user", None
+        about_work = hits[0] in ("preset.work_auth", "preset.sponsorship")
+        return "sensitive", hits[0] if len(hits) == 1 and not (about_work and _OTHER_WORDING.search(text)) else None
+    if _STATUS.search(whole):
+        return "sensitive", None
     if kind in TEXT and _SIGNATURE.search(text):
         return "basic", "profile.full_name"
-    if len(text.split()) > _BASIC_MAX_WORDS or any(p.search(text) for p in (_FOLLOW_UP, _SOURCE, _YES_NO)):
+    if len(text.split()) > _BASIC_MAX_WORDS or any(p.search(text) for p in (_FOLLOW_UP, _SOURCE, _YES_NO, _SOMEONE_ELSE)):
+        return None
+    if not education and re.search(r"^end date\b", text, re.I):      # 认不出在哪一段里：可能是离职时间
         return None
     for pattern, (ref, kinds) in BASIC.items():
         if kind in kinds and re.search(pattern, text, re.I):

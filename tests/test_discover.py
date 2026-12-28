@@ -13,7 +13,7 @@ from workflow.settings import JobCriteria
 from workflow.sources import ashby, greenhouse, simplify
 from workflow.sources.base import Posting
 
-CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=["Spring 2027"], graduation="2028-03")
+CRITERIA = JobCriteria(terms_any=["Summer 2027"], terms_remote_only=["Spring 2027"], graduation="2028-06")
 YESTERDAY = int(time.time()) - 86_400
 LONG = "Build data pipelines in Python and SQL for the analytics team. " * 20
 
