@@ -1,0 +1,176 @@
+"""开放题草稿：检索事实、写草稿、逐句核对出处（§10、§11）。
+
+LLM 只看到问题、检索出的几张事实卡片、JD 的句子和我批准过的相似答案。核对由代码做，是启发式的：
+通过了不等于一定属实，审核才是最后一道关卡。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from workflow import config
+from workflow.apply import answers
+from workflow.dedupe.normalize import words
+from workflow.extract.rules import find, load_taxonomy
+from workflow.llm import client, usage
+from workflow.rag import search
+
+GENERIC_QUESTIONS = ("Why are you interested in this role?", "Why do you want to work at this company?")
+_DEFAULT_LIMIT = 1200                      # 表单没写字数限制时用，单位是字符
+_CITE = re.compile(r"\[([A-Z]\d{1,3}(?:\s*,\s*[A-Z]\d{1,3})*)\]")
+_SENTENCE = re.compile(r"\S.*?(?:[.!?][\"')]*(?=\s|$|\[)(?:\s*\[[^\]]*\])*|\n|$)", re.S)
+_ABBREVIATION = re.compile(r"\b(e\.g|i\.e|etc|vs|inc|u\.s|dr|mr|ms)\.$", re.I)
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*%?")
+
+
+@dataclass
+class Sources:
+    """这次实际提供给 LLM 的内容，编号 → 原文。"""
+    company: str
+    texts: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Checked:
+    passed: bool
+    errors: list[dict]                     # [{"sentence": …, "problem": …}]
+    citations: list[str]
+
+
+def split(text: str) -> list[str]:
+    """切成句子，句末的引用编号跟着前一句；e.g. 这类缩写不算句末。"""
+    result: list[str] = []
+    for piece in (s.strip() for s in _SENTENCE.findall(text)):
+        if piece and result and _ABBREVIATION.search(result[-1]):
+            result[-1] += f" {piece}"
+        elif piece:
+            result.append(piece)
+    return result
+
+
+def cited(sentence: str) -> list[str]:
+    return [c.strip() for group in _CITE.findall(sentence) for c in group.split(",")]
+
+
+def strip_citations(text: str) -> str:
+    """填进表单的文字：去掉引用编号。"""
+    return re.sub(r"[ \t]+([.,!?;])", r"\1", re.sub(r"[ \t]{2,}", " ", _CITE.sub("", text))).replace(" \n", "\n").strip()
+
+
+def check(text: str, sources: Sources, limit: int) -> Checked:
+    errors, citations = [], []
+    taxonomy = load_taxonomy()
+    allowed_names = set(words(sources.company))
+    for sentence in split(text):
+        ids, plain = cited(sentence), strip_citations(sentence)
+        problems = []
+        if not ids:
+            problems.append("no citation")
+        if unknown := [i for i in ids if i not in sources.texts]:
+            problems.append(f"cites ids that were not given: {', '.join(unknown)}")
+        citations += [i for i in ids if i in sources.texts and i not in citations]
+        support = " ".join(sources.texts[i] for i in ids if i in sources.texts)
+        numbers = set(_NUMBER.findall(support))
+        if missing := [n for n in _NUMBER.findall(plain) if n not in numbers]:
+            problems.append(f"numbers not in the cited text: {', '.join(missing)}")
+        if missing := [s for s in find(taxonomy.technical, plain) if s not in find(taxonomy.technical, support)]:
+            problems.append(f"skills not in the cited text: {', '.join(missing)}")
+        known = set(words(support)) | allowed_names
+        # 句首的词总是大写，I 也是；其他大写的词按专有名词查
+        names = [w for w in re.findall(r"(?<![\w'])[A-Z][\w+#]*", plain.split(" ", 1)[1] if " " in plain else "") if w != "I"]
+        if missing := [n for n in names if not set(words(n)) <= known and not find(taxonomy.technical, n)]:
+            problems.append(f"names not in the cited text: {', '.join(dict.fromkeys(missing))}")
+        errors += [{"sentence": sentence, "problem": p} for p in problems]
+    length = len(strip_citations(text))
+    if not length:
+        errors.append({"sentence": "", "problem": "empty answer"})
+    if length > limit:
+        errors.append({"sentence": "", "problem": f"too long: {length} characters, the limit is {limit}"})
+    return Checked(not errors, errors, citations)
+
+
+def jd_sentences(title: str, company: str, text: str) -> dict[str, str]:
+    """编了号的 JD 句子。J0 是职位名和公司名本身。"""
+    sentences = [s.strip(" -•*·\t") for s in re.split(r"(?<=[.!?])\s+|\n", text)]
+    chosen = list(dict.fromkeys(s for s in sentences if len(s) >= 25))[:config.JD_SENTENCES_MAX]
+    return {"J0": f"The job is {title} at {company}."} | {f"J{i}": s[:300] for i, s in enumerate(chosen, 1)}
+
+
+def user_message(question: str, limit: int, facts: dict[str, str], jd: dict[str, str], earlier: list[dict],
+                 previous: str | None, errors: list[dict] | None) -> str:
+    parts = [f"Question: {question}", f"Length limit: {limit} characters",
+             "Facts about the applicant:\n" + "\n".join(f"[{i}] {t}" for i, t in facts.items()),
+             "Job description sentences:\n" + "\n".join(f"[{i}] {t}" for i, t in jd.items())]
+    if earlier:
+        parts.append("Earlier answers to similar questions:\n" + "\n---\n".join(strip_citations(a["answer_text"]) for a in earlier))
+    if previous and errors:
+        problems = "\n".join(f"- {e['problem']}" + (f" | {e['sentence']}" if e["sentence"] else "") for e in errors)
+        parts.append(f"Your previous answer:\n{previous}\n\nIt failed these checks. Rewrite it so that every check passes:\n{problems}")
+    return "\n\n".join(parts)
+
+
+_JOB = """
+select j.id, j.title, j.company, coalesce(d.cleaned_text, ''),
+  coalesce((select array_agg(s) from (select distinct jsonb_array_elements_text(g) s from jd_extractions e, jsonb_array_elements(e.must_have) g
+            where e.jd_hash = j.jd_hash) x), '{}'),
+  coalesce(j.features->'rule_skills', '[]')
+from jobs j left join jd_documents d on d.jd_hash = j.jd_hash where j.id = %s
+"""
+_LAST = """
+select text, check_errors from drafts
+where question = %(question)s and (run_id = %(run_id)s::uuid or (%(run_id)s::uuid is null and run_id is null and job_id = %(job_id)s))
+order by id desc limit 1
+"""
+
+
+def sources_for(conn: psycopg.Connection, job_id: int, question: str) -> tuple[Sources, dict[str, str], dict[str, str]]:
+    _, title, company, text, must, rule_skills = conn.execute(_JOB, (job_id,)).fetchone()
+    cards = search.facts(conn, question, must or rule_skills)
+    facts = {c.id: " ".join(filter(None, [f"{c.title}" + (f" ({c.org}{', ' + c.period if c.period else ''})" if c.org else "") + ":", c.statement]))
+             for c in cards}
+    jd = jd_sentences(title, company, text)
+    return Sources(company, facts | jd), facts, jd
+
+
+def write(conn: psycopg.Connection, job_id: int, question: str, *, run_id: str | None = None, attempt: int = 1,
+          max_chars: int | None = None) -> int:
+    """写一稿，存进 drafts，返回编号。不在这里核对。额度用完抛 QuotaExhausted，调用失败抛 LLMCallError。"""
+    usage.ensure_budget(conn)
+    limit = min(max_chars or _DEFAULT_LIMIT, _DEFAULT_LIMIT)
+    sources, facts, jd = sources_for(conn, job_id, question)
+    previous = conn.execute(_LAST, {"question": question, "run_id": run_id, "job_id": job_id}).fetchone() if attempt > 1 else None
+    earlier = answers.similar(conn, question, sources.company, source="approved_draft")
+    prompt = config.DRAFT_PROMPT_PATH.read_text(encoding="utf-8")
+    try:
+        reply = client.chat(prompt, user_message(question, limit, facts, jd, earlier, *(previous or (None, None))))
+    except client.LLMCallError:
+        usage.record(conn, "draft", None, ok=False, job_id=job_id, run_id=run_id)
+        raise
+    usage.record(conn, "draft", reply, ok=True, job_id=job_id, run_id=run_id)
+    # 存下这次给过的原文：核对和审核页都按它来，卡片以后改了也不影响
+    return conn.execute("insert into drafts (run_id, job_id, question, attempt, text, citations) values (%s, %s, %s, %s, %s, %s) returning id",
+                        (run_id, job_id, question, attempt, reply.text.strip(),
+                         Jsonb({"company": sources.company, "limit": limit, "texts": sources.texts}))).fetchone()[0]
+
+
+def verify(conn: psycopg.Connection, draft_id: int) -> bool:
+    """核对一稿，结果写回 drafts。citations 里只留被引用到的原文。"""
+    text, given = conn.execute("select text, citations from drafts where id = %s", (draft_id,)).fetchone()
+    result = check(text, Sources(given["company"], given["texts"]), given["limit"])
+    used = {i: given["texts"][i] for i in result.citations}
+    conn.execute("update drafts set check_passed = %s, check_errors = %s, citations = %s where id = %s",
+                 (result.passed, Jsonb(result.errors), Jsonb({**given, "texts": used}), draft_id))
+    return result.passed
+
+
+def write_checked(conn: psycopg.Connection, job_id: int, question: str, max_chars: int | None = None) -> int:
+    """手动清单用：写到通过核对为止，最多 DRAFT_ATTEMPTS 次，返回最后一稿。"""
+    for attempt in range(1, config.DRAFT_ATTEMPTS + 1):
+        draft_id = write(conn, job_id, question, attempt=attempt, max_chars=max_chars)
+        if verify(conn, draft_id):
+            break
+    return draft_id

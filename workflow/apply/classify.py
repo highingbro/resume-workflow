@@ -1,0 +1,152 @@
+"""表单字段分类（§10）：规则 → 本机新增的预设 → 答案库 → LLM 兜底。拿不准的一律问我，不猜。
+
+发给 LLM 的只有字段标签、类型和选项，没有任何个人资料和预设的值；它只回答类别和建议的预设键，不回答内容。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from workflow import config
+from workflow.llm import client
+from workflow.tracker_bridge import company_core
+
+COMPANY = "<company>"
+CHOICE = frozenset({"select", "radio", "checkbox"})
+TEXT = frozenset({"text"})
+
+# 正则: (引用, 允许的字段类型)。敏感规则最先匹配。解析时 email、tel、url 都记成 text，多选下拉框记成 select
+SENSITIVE = {
+    r"\bgender\b": ("preset.eeo.gender", CHOICE),
+    r"\b(race|racial|ethnicity|ethnic|hispanic|latino)\b": ("preset.eeo.race", CHOICE),
+    r"\bveteran\b": ("preset.eeo.veteran", CHOICE),
+    r"\bdisabilit(y|ies)\b": ("preset.eeo.disability", CHOICE),
+    r"\b(salary|compensation expectations?|pay expectations?)\b": ("preset.salary", CHOICE | TEXT),
+    r"\b(authori[sz]ed to work|work authori[sz]ation|legally (able|eligible) to work)\b": ("preset.work_auth", CHOICE),
+    r"\b(sponsorship|visa|immigration)\b": ("preset.sponsorship", CHOICE),
+}
+BASIC = {
+    r"^(legal )?first name\b": ("profile.first_name", TEXT),
+    r"^(legal )?last name\b": ("profile.last_name", TEXT),
+    r"^preferred (first )?name\b": ("profile.preferred_first_name", TEXT),
+    r"^(full |legal )?name$": ("profile.full_name", TEXT),
+    r"\be-?mail\b": ("profile.email", TEXT),
+    r"\bphone\b": ("profile.phone", TEXT),
+    r"\blinkedin\b": ("profile.linkedin", TEXT),
+    r"\b(github|portfolio|website)\b": ("profile.github", TEXT),
+    r"^country$": ("profile.country", CHOICE),
+    r"^location \(?city\)?$": ("profile.location", CHOICE | TEXT),
+    r"^end date month$": ("profile.grad_date#month", CHOICE | TEXT),
+    r"^end date year$": ("profile.grad_date#year", CHOICE | TEXT),
+    r"^(discipline|major|field of study)$": ("profile.major", CHOICE | TEXT),
+    r"\b(school|university)\b": ("profile.school", CHOICE | TEXT),
+    r"(?<!what )\bdegree\b": ("profile.degree", CHOICE | TEXT),
+    r"\b(graduation (date|year)|expected graduation)\b": ("profile.grad_date", CHOICE | TEXT),
+    r"\b(resume|cv)\b": ("profile.resumes", frozenset({"file"})),
+}
+OPEN = re.compile(r"\b(why|describe|tell (us|me)|share|explain|elaborate|walk us through|what (excites|interests|motivates|draws|makes)|"
+                  r"how (have|did|do|would|will) you|example of|in your own words)\b", re.I)
+_SOURCE = re.compile(r"\b(how|where) did you (first )?(hear|find|learn)\b", re.I)     # 从哪里知道我们的：不是开放题
+_FOLLOW_UP = re.compile(r"^(if|please specify|other\b)", re.I)                       # 「如果上一题选了 X」：跟着别的题走
+_YES_NO = re.compile(r"^(are|do|does|did|have|has|will|would|can|could|is|may) ", re.I)      # 问是不是，不是问学校、学位本身
+_BASIC_MAX_WORDS = 8            # 基本信息的标签都很短；整句的问题里提到 school、degree 不算
+
+
+def mask_company(label: str, company: str) -> str:
+    """把公司名换成 <company>，免得「Why do you want to work at Visa?」命中 visa。"""
+    core = company_core(company)
+    for name in sorted({company.strip(), core}, key=len, reverse=True):
+        if len(name) < 2:
+            continue
+        pattern = r"(?<!\w)" + r"[\W_]+".join(map(re.escape, re.findall(r"\w+", name))) + r"(?!\w)"
+        # 公司名可能是普通词（Scale、Ramp），只认大写开头的写法
+        label = re.sub(pattern, lambda m: COMPANY if not m[0][:1].islower() or company[:1].islower() else m[0], label, flags=re.I)
+    return label
+
+
+def question_norm(label: str, company: str) -> str:
+    """答案库和预设键用的写法：换掉公司名、小写、去标点。"""
+    masked = mask_company(label, company).lower().replace("’", "'")
+    return " ".join(re.findall(r"<company>|[a-z0-9+#']+", masked))
+
+
+def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | None:
+    """返回 (类别, 引用)；规则认不出返回 None。"""
+    text = " ".join(mask_company(label, company).replace("*", " ").split()).strip(" :?")
+    if kind == "textarea":                       # 大段文本框不会是基本信息或敏感题
+        return ("open", None) if OPEN.search(text) and not _FOLLOW_UP.search(text) and not _SOURCE.search(text) else None
+    hits = [ref for pattern, (ref, kinds) in SENSITIVE.items() if kind in kinds and re.search(pattern, text, re.I)]
+    if len(hits) == 1:
+        return "sensitive", hits[0]
+    if hits:                                     # 「不需要担保就能合法工作吗」同时问两件事，不能套用其中一个预设
+        return "ask_user", None
+    if len(text.split()) > _BASIC_MAX_WORDS or any(p.search(text) for p in (_FOLLOW_UP, _SOURCE, _YES_NO)):
+        return None
+    for pattern, (ref, kinds) in BASIC.items():
+        if kind in kinds and re.search(pattern, text, re.I):
+            return "basic", ref
+    return None
+
+
+# ---------- LLM 兜底 ----------
+
+class _Item(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: int
+    category: Literal["sensitive", "open", "ask_user"]
+    preset: str | None = None
+
+
+class _Reply(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    fields: list[_Item]
+
+
+class ClassifyFailed(Exception):
+    """重试后回复仍不合格。replies 里是这几次的用量，调用方要记账。"""
+
+    def __init__(self, replies: list[client.LLMReply]):
+        super().__init__("LLM 分类的回复不合格")
+        self.replies = replies
+
+
+def user_message(fields: list[dict], preset_refs: list[str]) -> str:
+    listing = [{"id": i, "label": f["label"], "type": f["type"], **({"options": f["options"][:12]} if f["options"] else {})}
+               for i, f in enumerate(fields)]
+    return f"Preset keys: {', '.join(preset_refs) or 'none'}\n\nFields:\n{json.dumps(listing, ensure_ascii=False, indent=1)}"
+
+
+def by_llm(fields: list[dict], preset_refs: list[str]) -> tuple[dict[str, tuple[str, str | None]], list[client.LLMReply]]:
+    """一张表剩下的字段合并成一次调用。返回 {field_id: (类别, 建议的预设键)} 和每次回复。
+
+    LLM 没提到的字段不在结果里，由调用方问我。网络错误抛 LLMCallError，已有的回复挂在 replies 上。"""
+    prompt = config.CLASSIFY_PROMPT_PATH.read_text(encoding="utf-8")
+    replies: list[client.LLMReply] = []
+    for _ in range(config.MAX_RETRIES + 1):
+        try:
+            reply = client.chat(prompt, user_message(fields, preset_refs), json_mode=config.LLM_JSON_MODE)
+        except client.LLMCallError as exc:
+            exc.replies = replies
+            raise
+        replies.append(reply)
+        try:
+            parsed = _Reply.model_validate(json.loads(reply.text[reply.text.find("{"):reply.text.rfind("}") + 1], strict=False))
+        except (ValueError, ValidationError):
+            continue
+        result: dict[str, tuple[str, str | None]] = {}
+        for item in parsed.fields:
+            if not 0 <= item.id < len(fields):
+                continue
+            field, category, preset = fields[item.id], item.category, None
+            if category == "open" and field["type"] not in ("text", "textarea"):
+                category = "ask_user"            # 选择题不能写草稿
+            if category == "sensitive":
+                kinds = next((kinds for ref, kinds in SENSITIVE.values() if ref == item.preset), CHOICE | TEXT)
+                preset = item.preset if item.preset in preset_refs and field["type"] in kinds else None
+            result[field["field_id"]] = (category, preset)
+        return result, replies
+    raise ClassifyFailed(replies)

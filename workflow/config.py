@@ -11,6 +11,8 @@ DATA_DIR = BASE_DIR / "data"
 LOCAL_DIR = BASE_DIR / "local"
 PROMPT_DIR = BASE_DIR / "prompts"
 EXTRACT_PROMPT_PATH = PROMPT_DIR / "extract_jd.md"
+CLASSIFY_PROMPT_PATH = PROMPT_DIR / "classify_fields.md"
+DRAFT_PROMPT_PATH = PROMPT_DIR / "draft_answer.md"
 TAXONOMY_PATH = DATA_DIR / "skill_taxonomy.yaml"
 
 
@@ -69,3 +71,17 @@ MAX_PER_COMPANY = 5            # 同一公司最多占几个名额，已标「�
 LABEL_TARGET = 100             # 标注够这么多条才训练排序模型，不够时用手工权重
 LABEL_AHEAD = 5                # 标注页提前抽取接下来几份 JD 的要求，标的时候不用等
 TRACKER_DB_PATH = _read_setting("TRACKER_DB_PATH", "")     # 只读查重用；没填就不查重，界面上会提示
+TRACKER_REPO_DIR = _read_setting("TRACKER_REPO_DIR", "")   # 登记时在这个目录里、用这个 Python 运行 tracker 的 add 命令
+TRACKER_PYTHON = _read_setting("TRACKER_PYTHON", "")
+
+# ---------- 申请流程（§9、§10）----------
+POLL_SECONDS = 5               # worker 没有任务时隔多久再查一次队列
+WORKER_OFFLINE_SECONDS = 30    # 心跳超过这么久没更新，界面显示 worker 离线
+WAIT_SUBMIT_MINUTES = 30       # 填好之后等我点提交的时间上限，超过就回到审核
+DRAFT_ATTEMPTS = 3             # 一道开放题最多写几次：第一次，加上没通过出处校验的 2 次重写
+FILL_ATTEMPTS = 3              # 一个字段最多填几次：第一次，加上失败后的 2 次重试
+FORM_CHANGES_ALLOWED = 1       # 填表时发现表单变了，最多重新做几次计划，再变就转手动
+FACTS_PER_QUESTION = 8         # 每道开放题检索几张事实卡片
+JD_SENTENCES_MAX = 40          # 写草稿时给 LLM 的 JD 句子数上限
+MAX_STORED_OPTIONS = 60        # 选项比这多的（国家、学校）不存，填写时输入文字再选
+ANSWER_SIMILARITY = 0.85       # 答案库的相似问题：余弦相似度不低于它才作为建议
