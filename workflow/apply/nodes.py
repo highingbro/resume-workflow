@@ -144,14 +144,17 @@ class Nodes:
             found = classify.by_rule(f["label"], f["type"], job["company"])
             category, ref = found or ("ask_user", None)
             answer_id = None
-            if category in ("open", "ask_user") and f["type"] != "file":
+            # 没有对应的值：看看以前有没有答过。个人信息只查本机，不查云端的答案库
+            if f["type"] != "file" and (ref is None or not profile.value(ref)):
                 own = custom_ref(classify.question_norm(f["label"], job["company"]))
                 if profile.value(own):
                     category, ref = "sensitive", own
-                elif answer_id := answers.exact(self.conn, f["label"], job["company"], job["company_norm"]):
-                    category = "known"
-                elif found is None:
-                    unknown.append(f)
+                elif category in ("open", "ask_user"):
+                    answer_id = answers.exact(self.conn, f["label"], job["company"], job["company_norm"])
+                    if answer_id is not None:
+                        category = "known"
+                    elif found is None:
+                        unknown.append(f)
             plan[f["field_id"]] = {"field_id": f["field_id"], "label": f["label"], "category": category, "value_ref": ref,
                                    "answer_id": answer_id, "draft_id": None, "check_passed": None, "suggested": False, "fill_ok": None}
         for field_id, (category, preset) in self._ask_llm(state, unknown, profile).items():
@@ -241,6 +244,8 @@ class Nodes:
         for field_id, ref in presets.items():
             plan[field_id].update(value_ref=ref, suggested=False)
         for field_id, p in plan.items():
+            if p["value_ref"]:                       # 改成了本机的值（含有个人资料的回答），不进答案库
+                continue
             if p["category"] == "open" and field_id not in edits and p["draft_id"] is not None and p["answer_id"] is None:
                 text = self.conn.execute("select text from drafts where id = %s", (p["draft_id"],)).fetchone()[0]
             elif field_id in edits and p["category"] in ("open", "known"):

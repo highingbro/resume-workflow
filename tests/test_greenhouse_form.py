@@ -52,7 +52,8 @@ def test_parse(page):
         ("question_1", "select", "Are you legally authorized to work in the United States?", True),
         ("question_2", "select", "Can you work on site in Springfield five days a week?", True),
         ("question_3", "textarea", "Why do you want to work at Acme?", True), ("question_4", "text", "Website", False),
-        ("question_5[]", "checkbox", "Where did you hear about us?", True), ("gender", "select", "Gender", False)]
+        ("question_5[]", "checkbox", "Where did you hear about us?", True),
+        ("end-date-year-0", "text", "Employment: End date year", True), ("end-year--0", "text", "Education: End date year", True), ("gender", "select", "Gender", False)]
     by_id = {f["field_id"]: f for f in fields}
     assert by_id["question_1"]["options"] == ["Yes", "No"] and by_id["question_5[]"]["options"] == ["LinkedIn", "Job board", "Other"]
     assert by_id["country"]["options"] == [] and by_id["country"]["search"] and by_id["question_3"]["max_chars"] == 600

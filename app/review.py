@@ -9,8 +9,9 @@ import common
 import drafts
 from common import PLATFORMS, plain
 from workflow import config
-from workflow.apply import options, queue
-from workflow.apply.profile import Profile, ProfileError
+from workflow.apply import options, private, queue
+from workflow.apply.classify import question_norm
+from workflow.apply.profile import Profile, ProfileError, save_custom
 
 STATUS = {"submitted": "已提交", "abandoned": "已放弃", "blocked": "被拦截，转到手动投递清单", "closed": "岗位已关闭",
           "rejected": "平台拒收，转到手动投递清单", "failed": "出错"}
@@ -173,10 +174,22 @@ def review(run: dict) -> None:
 
     with st.container(horizontal=True):
         if st.button("批准", type="primary", key="approve", help="worker 会打开浏览器填好，停在提交按钮前，由你检查后自己点提交"):
+            try:
+                keep_private(run, rows, edits, presets)
+            except ProfileError as exc:
+                st.error(f"改的文字里有个人资料，但没能写进 local/profile.yaml：{exc}")
+                return
             finish(queue.approve(conn, run["id"], edits, presets), "已批准，worker 会打开浏览器填写")
         if st.button("放弃这份申请", key="abandon"):
             finish(queue.abandon(conn, run["id"]), "已放弃")
         st.button("先不审", key="close", on_click=on_close)
+
+
+def keep_private(run: dict, rows: list[dict], edits: dict[str, str], presets: dict[str, str | None]) -> None:
+    """改的文字里写了姓名、邮箱这类的，只存进本机 profile.yaml，数据库里只留引用。"""
+    labels = {r["field_id"]: r["label"] for r in rows}
+    for field_id in [f for f, text in edits.items() if private.contains(text, profile)]:
+        presets[field_id] = save_custom(question_norm(labels[field_id], run["company"]), edits.pop(field_id))
 
 
 def finish(done: bool, message: str) -> None:

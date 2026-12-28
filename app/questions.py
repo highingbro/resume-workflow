@@ -7,9 +7,9 @@ import streamlit as st
 
 import common
 from common import plain
-from workflow.apply import answers, queue
+from workflow.apply import answers, private, queue
 from workflow.apply.classify import question_norm
-from workflow.apply.profile import ProfileError, save_custom
+from workflow.apply.profile import Profile, ProfileError, save_custom
 
 SCOPES = {"global": "所有公司都适用", "company": "只适用这家公司"}
 
@@ -51,7 +51,7 @@ def send(run: dict, given: dict[str, tuple[str, str]]) -> str | None:
     replies = {}
     for q in run["pending_questions"]:
         value, scope = given[q["field_id"]]
-        if scope == "private":
+        if scope == "private" or private.contains(value, Profile.load()):      # 回答里写了姓名、邮箱这类，也只存本机
             try:
                 ref = save_custom(question_norm(q["label"], run["company"]), value)
             except ProfileError as exc:

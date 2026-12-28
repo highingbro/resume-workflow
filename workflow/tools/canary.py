@@ -5,18 +5,15 @@
 搜两处：Supabase 的全部表（流程状态先解码），和本机 local/llm_requests/ 里存下的请求（.env 里 LOG_LLM_REQUESTS=true 才会存）。
 内容都读到本机再比对，不把要找的值放进 SQL。只报告位置和是哪一项，不打印值。搜到就返回 1。
 
-哪些值在哪里搜：
-- 能认出我的（姓名、邮箱、电话、链接、简历路径）：到处都搜；
-- 其他的（学校、城市、敏感题的预设等）：只搜程序自己写的内容。JD、表单的标签和选项是别人写的，本来就会出现同样的词。
-  学校、专业这类在求职条件、经历卡片、草稿和答案里也是正常的（§14 的表）；
-- Yes、No 这类太短的搜了没有意义，会列出跳过了哪几项。选了哪个选项有没有泄露，由 tests/test_apply_flow.py 用独特的假值检查。
+哪些值算泄露见 workflow/apply/private.py。单凭它就能认出我的（全名、邮箱、电话、链接）到处都搜；名、姓和敏感题的预设只搜程序自己写的内容，
+因为 JD、表单的标签和选项是别人写的，本来就会出现同样的词。Yes、No 这类搜了没有意义：选了哪个选项有没有泄露，
+由 tests/test_apply_flow.py 用独特的假值检查。
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -25,19 +22,11 @@ import psycopg
 from psycopg import sql
 
 from workflow import config, db
+from workflow.apply.private import Secret, secrets, skipped
 from workflow.apply.profile import Profile
 
 _THIRD_PARTY_TABLES = {"jobs", "jd_documents", "jd_chunks", "jd_extractions", "target_companies", "discovery_runs", "labels"}
 _THIRD_PARTY_KEYS = {"label", "options", "question", "question_text", "question_norm", "citations", "apply_url", "url"}
-_OWN_FACTS_TABLES = {"settings", "experience_items", "drafts", "answers"}
-_NAMES = {"profile.first_name", "profile.last_name", "profile.preferred_first_name"}
-
-
-@dataclass(frozen=True)
-class Secret:
-    ref: str
-    pattern: re.Pattern
-    identifying: bool
 
 
 @dataclass(frozen=True)
@@ -45,40 +34,6 @@ class Hit:
     where: str                                   # 表名，或请求文件名
     ref: str                                     # 是哪一项，如 profile.email
     count: int
-
-
-def _leaves(node: object, prefix: str = "") -> Iterator[tuple[str, str]]:
-    if isinstance(node, dict):
-        for key, value in node.items():
-            yield from _leaves(value, f"{prefix}.{key}" if prefix else str(key))
-    elif node is not None and str(node).strip():
-        yield prefix, str(node).strip()
-
-
-def _too_common(value: str) -> bool:
-    return len(value) < 4
-
-
-def secrets(profile: Profile | None = None) -> list[Secret]:
-    profile = profile or Profile.load()
-    items = dict(_leaves(profile.data))
-    if full := profile.value("profile.full_name"):
-        items["profile.full_name"] = full
-    result = []
-    for ref, value in items.items():
-        if _too_common(value):
-            continue
-        digits = re.sub(r"\D", "", value)
-        phone = len(digits) >= 10 and not re.search(r"[A-Za-z/@]", value)
-        identifying = phone or "@" in value or "/" in value or "\\" in value or "linkedin" in value.lower() or ref == "profile.full_name"
-        # 电话可能换了写法：只比后十位数字，中间允许有空格、括号和横线
-        body = r"\D{0,3}".join(digits[-10:]) if phone else r"\s+".join(re.escape(w) for w in value.split())
-        result.append(Secret(ref, re.compile(rf"(?<!\w){body}(?!\w)" if not phone else body, re.I), identifying))
-    return result
-
-
-def skipped(profile: Profile | None = None) -> list[str]:
-    return [ref for ref, value in _leaves((profile or Profile.load()).data) if _too_common(value)]
 
 
 def _strings(node: object, *, own: bool) -> Iterator[str]:
@@ -115,17 +70,11 @@ def _rows(conn: psycopg.Connection, table: str) -> Iterator[object]:
         yield dict(zip(columns, row))
 
 
-def _count(found: dict[tuple[str, str], int], where: str, wanted: list[Secret], node: object, skip_facts: bool, third_party: bool) -> None:
+def _count(found: dict[tuple[str, str], int], where: str, wanted: list[Secret], node: object, third_party: bool) -> None:
     everything = "\n".join(_strings(node, own=False))
     own = "" if third_party else "\n".join(_strings(node, own=True))
     for s in wanted:
-        if s.identifying:
-            text = everything
-        elif skip_facts and s.ref.startswith("profile.") and s.ref not in _NAMES:
-            continue
-        else:
-            text = own
-        if s.pattern.search(text):
+        if s.pattern.search(everything if s.level == "identifying" else own):
             found[where, s.ref] = found.get((where, s.ref), 0) + 1
 
 
@@ -141,7 +90,7 @@ def scan_database(conn: psycopg.Connection, wanted: list[Secret]) -> list[Hit]:
     found: dict[tuple[str, str], int] = {}
     for table in tables(conn):
         for row in _rows(conn, table):
-            _count(found, table, wanted, row, table in _OWN_FACTS_TABLES, table in _THIRD_PARTY_TABLES)
+            _count(found, table, wanted, row, table in _THIRD_PARTY_TABLES)
     return _hits(found)
 
 
@@ -153,8 +102,8 @@ def scan_requests(wanted: list[Secret]) -> tuple[list[Hit], int]:
         body = json.loads(path.read_text(encoding="utf-8"))
         # 分类请求里，表单字段之前的部分是程序自己写的（预设键清单），全部值都搜；其他请求主要是 JD 和经历卡片
         ours = [text.split("\n\nFields:\n")[0] for text in _strings(body, own=False) if "\n\nFields:\n" in text]
-        _count(found, path.name, wanted, body, False, True)
-        _count(found, path.name, [s for s in wanted if not s.identifying], ours, False, False)
+        _count(found, path.name, wanted, body, True)
+        _count(found, path.name, [s for s in wanted if s.level != "identifying"], ours, False)
     return _hits(found), len(files)
 
 
@@ -165,12 +114,16 @@ def main() -> int:
     if not os.environ.get("DATABASE_URL"):
         print("没有设置 DATABASE_URL")
         return 1
-    wanted = secrets()
+    profile = Profile.load()
+    everything = secrets(profile)
+    wanted, common = [s for s in everything if s.level != "common"], [s for s in everything if s.level == "common"]
     with db.connect(autocommit=True) as conn:
-        names, hits = tables(conn), scan_database(conn, wanted)
+        names, hits, normal = tables(conn), scan_database(conn, wanted), scan_database(conn, common)
     requests, n_requests = scan_requests(wanted)
     print(f"搜了 {len(wanted)} 个值；{len(names)} 张表，{n_requests} 个 LLM 请求")
-    print(f"太短、没有搜的：{'、'.join(skipped()) or '无'}")
+    print(f"太短、没有搜的：{'、'.join(skipped(profile)) or '无'}")
+    if normal:
+        print("学校、城市这类，本来就在经历卡片和求职条件里，不算泄露：" + "、".join(f"{h.where} {h.ref} {h.count} 处" for h in normal))
     if not n_requests:
         print("没有存下的 LLM 请求：先在 .env 里设 LOG_LLM_REQUESTS=true，再跑一份申请")
     for hit in hits + requests:

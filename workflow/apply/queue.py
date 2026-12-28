@@ -65,14 +65,16 @@ def rows(conn: psycopg.Connection, state: dict, profile: Profile) -> list[dict]:
                "ref": p["value_ref"], "suggested": p["suggested"], "text": None, "draft": None}
         if p["answer_id"] is not None:
             row["text"] = answers.text(conn, p["answer_id"])
-        if p["category"] == "open":
+        if p["value_ref"]:
+            row["kind"] = "ref"
+        elif p["category"] == "open":
             row["kind"] = "draft"
             if p["draft_id"] is not None:
                 row["draft"] = draft(conn, p["draft_id"])
                 row["text"] = row["text"] or drafting.strip_citations(row["draft"]["text"])
         elif p["category"] == "known":
             row["kind"] = "text"
-        elif p["category"] in ("basic", "sensitive") and (p["value_ref"] or f["type"] != "file"):
+        elif p["category"] in ("basic", "sensitive") and f["type"] != "file":
             row["kind"] = "ref"
         else:
             row["kind"] = "empty"

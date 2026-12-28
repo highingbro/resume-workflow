@@ -25,6 +25,10 @@ from workflow.llm import client
     ("Are you legally authorized to work in the United States?*", "select", ("sensitive", "preset.work_auth")),
     ("Will you now or in the future require sponsorship for employment visa status?", "select", ("sensitive", "preset.sponsorship")),
     ("What are your salary expectations?", "text", ("sensitive", "preset.salary")),
+    ("By typing my name below, I confirm that the facts in this application are true to the best of my knowledge.", "text", ("basic", "profile.full_name")),
+    ("Please sign by entering your full legal name", "text", ("basic", "profile.full_name")), ("Signature", "text", ("basic", "profile.full_name")),
+    ("Education: End date year", "text", ("basic", "profile.grad_date#year")), ("Employment: End date year", "text", ("ask_user", None)),
+    ("Education: School", "select", ("basic", "profile.school")), ("Physical Address", "text", ("basic", None)), ("Zip code", "text", ("basic", None)),
     ("Why Acme?", "textarea", ("open", None)), ("Describe a project you are proud of.", "textarea", ("open", None)),
 ])
 def test_rules(label, kind, expected):
@@ -39,7 +43,8 @@ def test_rules(label, kind, expected):
     ("Are you currently enrolled at a university?", "select", "Acme"),
     ('If you selected "other" in the school drop down, tell us where you go to school', "text", "Acme"),
     ("How did you hear about us (LinkedIn, website, other)?", "text", "Acme"), ("How did you hear about us? Please describe.", "textarea", "Acme"),
-    ("If yes, please explain.", "textarea", "Acme"), ("Gender", "text", "Acme"), ("Anything else?", "textarea", "Acme"),
+    ("If yes, please explain.", "textarea", "Acme"), ("Please enter your manager's name", "text", "Acme"),
+    ("Education: Start date year", "text", "Acme"), ("How do you address feedback?", "text", "Acme"), ("Gender", "text", "Acme"), ("Anything else?", "textarea", "Acme"),
 ])
 def test_not_guessed_by_rule(label, kind, company):
     """拿不准的不能被规则归成基本信息或敏感题（§10 的反例）。"""
@@ -123,6 +128,7 @@ def test_references(tmp_path):
     assert p.value("preset.salary") is None and p.value("profile.nothing.here") is None and p.value("preset.eeo") is None
     assert p.resume_ref("AI Engineering") == "profile.resumes.AI Engineering" and p.resume_ref("Backend") == p.resume_ref(None) == "profile.resumes.default"
     assert p.preset_refs() == ["preset.work_auth", "preset.eeo.gender"]
+    assert p.refs("profile.resumes") == ["profile.resumes.default", "profile.resumes.AI Engineering"] and p.refs("profile.nothing") == []
 
 
 def test_sensitive_answer_is_added_without_touching_the_rest(tmp_path):

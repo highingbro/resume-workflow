@@ -50,6 +50,11 @@ BASIC = {
 }
 OPEN = re.compile(r"\b(why|describe|tell (us|me)|share|explain|elaborate|walk us through|what (excites|interests|motivates|draws|makes)|"
                   r"how (have|did|do|would|will) you|example of|in your own words)\b", re.I)
+# 联系地址、生日这类个人信息：profile.yaml 里没有，由我回答，只存本机
+_CONTACT = re.compile(r"^((your|home|physical|mailing|street|current|permanent|residential|full|postal) )*address( line)?( \d)?$|"
+                      r"\b(zip|postal) code\b|\bdate of birth\b|\bbirth ?date\b|\bsocial security\b", re.I)
+# 「输入姓名表示确认」：填姓名。声明的内容我在审核页看，批准之后才会填
+_SIGNATURE = re.compile(r"\b(typ(e|ing)|enter(ing)?|sign(ing)?|print(ing)?)\b.{0,30}\b(my|your) (full |legal )*name\b|^(electronic |e-?)?signature\b", re.I)
 _SOURCE = re.compile(r"\b(how|where) did you (first )?(hear|find|learn)\b", re.I)     # 从哪里知道我们的：不是开放题
 _FOLLOW_UP = re.compile(r"^(if|please specify|other\b)", re.I)                       # 「如果上一题选了 X」：跟着别的题走
 _YES_NO = re.compile(r"^(are|do|does|did|have|has|will|would|can|could|is|may) ", re.I)      # 问是不是，不是问学校、学位本身
@@ -75,8 +80,13 @@ def question_norm(label: str, company: str) -> str:
 
 
 def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | None:
-    """返回 (类别, 引用)；规则认不出返回 None。"""
+    """返回 (类别, 引用)；规则认不出返回 None。(basic, None) 是 profile.yaml 里没有的个人信息，要问我。"""
     text = " ".join(mask_company(label, company).replace("*", " ").split()).strip(" :?")
+    if text.startswith("Employment: "):          # 工作经历的起止时间不能用毕业时间填
+        return "ask_user", None
+    text = text.removeprefix("Education: ")
+    if kind in TEXT | {"textarea"} and _CONTACT.search(text):
+        return "basic", None
     if kind == "textarea":                       # 大段文本框不会是基本信息或敏感题
         return ("open", None) if OPEN.search(text) and not _FOLLOW_UP.search(text) and not _SOURCE.search(text) else None
     hits = [ref for pattern, (ref, kinds) in SENSITIVE.items() if kind in kinds and re.search(pattern, text, re.I)]
@@ -84,6 +94,8 @@ def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | Non
         return "sensitive", hits[0]
     if hits:                                     # 「不需要担保就能合法工作吗」同时问两件事，不能套用其中一个预设
         return "ask_user", None
+    if kind in TEXT and _SIGNATURE.search(text):
+        return "basic", "profile.full_name"
     if len(text.split()) > _BASIC_MAX_WORDS or any(p.search(text) for p in (_FOLLOW_UP, _SOURCE, _YES_NO)):
         return None
     for pattern, (ref, kinds) in BASIC.items():

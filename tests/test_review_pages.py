@@ -9,6 +9,7 @@ from test_apply_flow import db_conn, graph, llm, queue, run, site, to_review  # 
 from workflow import config, worker
 from workflow.apply.fillers.base import Outcome
 from workflow.apply.profile import Profile
+from workflow.tools import canary
 
 pytestmark = pytest.mark.usefixtures("llm")
 
@@ -52,6 +53,7 @@ def test_answer_review_and_submit(pages, db_conn, graph, site):           # noqa
     page = text(app)
     assert "I built it" in page and "F01" in page and "Favorite color" in page and "选项里没有对应的" in page       # 假的签证预设不是 Yes 或 No
     assert any("zebulon.quark@example.test　·　个人资料 email" in s.options for s in app.selectbox)
+    assert len(app.selectbox(key=f"field-{run_id}-cv").options) == 3                      # 两份简历和留空
     app.text_area(key=f"text-{run_id}-why").set_value("Edited by me.")
     app.text_input(key=f"field-{run_id}-shirt").set_value("Large")
     app.selectbox(key=f"field-{run_id}-visa").select_index(0)
@@ -110,6 +112,27 @@ def test_after_filling(pages, db_conn, graph, site):                      # noqa
     assert "已填好" in app.info[0].value
     app.button(key=f"sent-{second}").click().run()
     assert not app.exception and run(db_conn, second)["user_marked_submitted_at"] and "已记下" in text(app)
+
+
+def test_personal_details_in_answers_stay_local(pages, db_conn, graph, site):                # noqa: F811
+    """在普通问题里写了姓名或邮箱：填得上，但云端只有引用。"""
+    _, run_id = queue(db_conn)
+    worker.step(db_conn, graph)
+    app = pages("questions.py")
+    app.text_input(key=f"q-{run_id}-shirt").set_value("Ask Zebulon, size M")
+    app.selectbox(key=f"q-{run_id}-clear").set_value("None")
+    app.button(key=f"send-{run_id}").click().run()
+    assert not app.exception and "Zebulon" not in str(run(db_conn, run_id)["resume_value"])
+    worker.step(db_conn, graph)
+    app = pages("review.py")
+    app.button(key=f"open-{run_id}").click().run()
+    app.text_area(key=f"text-{run_id}-why").set_value("Mail me: zebulon.quark@example.test").run()
+    app.button(key="approve").click().run()
+    assert not app.exception
+    worker.step(db_conn, graph)
+    assert run(db_conn, run_id)["status"] == "submitted"
+    assert (site.filled["shirt"], site.filled["why"]) == ("Ask Zebulon, size M", "Mail me: zebulon.quark@example.test")
+    assert canary.scan_database(db_conn, canary.secrets(Profile.load())) == [] and db_conn.execute("select count(*) from answers").fetchone()[0] == 0
 
 
 def test_failed_draft_is_marked_and_applied_by_hand(pages, db_conn, graph, site, llm):       # noqa: F811

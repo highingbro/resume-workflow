@@ -17,7 +17,7 @@ from workflow.apply import answers, nodes
 from workflow.apply import queue as queue_ui
 from workflow.apply.fillers.base import Outcome
 from workflow.apply.graph import build
-from workflow.apply.profile import save_custom
+from workflow.apply.profile import Profile, save_custom
 from workflow.jd.fetch import JobGone, JobPageError
 from workflow.llm import client
 from workflow.tools import canary
@@ -217,9 +217,9 @@ def test_whole_application(db_conn, graph, site, llm, monkeypatch):
     steps = db_conn.execute("select step, count(*) from llm_usage where ok group by 1 order by 1").fetchall()
     assert steps == [("classify", 1), ("draft", 2)]
     # 云端任何地方都没有真实值：包括解码后的流程状态
-    assert canary.scan_database(db_conn, canary.secrets()) == []
+    assert canary.scan_database(db_conn, canary.secrets(Profile.load())) == []
     db_conn.execute("update apply_runs set error = 'called (555) 010-7788'")
-    assert [(h.where, h.ref) for h in canary.scan_database(db_conn, canary.secrets())] == [("apply_runs", "profile.phone")]
+    assert [(h.where, h.ref) for h in canary.scan_database(db_conn, canary.secrets(Profile.load()))] == [("apply_runs", "profile.phone")]
 
     # 第二家公司：同一个问题不用再问，私密回答也找得到；Why X 不跨公司
     llm.calls.clear()
@@ -364,6 +364,23 @@ def test_without_llm_everything_unknown_is_mine(db_conn, graph, site, llm):
     assert site.filled["why"] == "My own words."
 
 
+def test_contact_details_missing_from_the_profile_are_private(db_conn, graph, site, llm):
+    """地址不在 profile.yaml 里：问一次，只存本机，下次直接用；工作和教育的同名字段分开答。"""
+    site.form = [field("addr", "Physical Address"), field("job", "Employment: End date year"), field("edu", "Education: End date year")]
+    save_custom("education end date year", "2028")
+    _, first = queue(db_conn, 1)
+    worker.step(db_conn, graph)
+    asked = {q["field_id"]: q["private"] for q in run(db_conn, first)["pending_questions"]}
+    assert asked["addr"] is True and asked["job"] is False
+    ref = save_custom("physical address", "1 Zeta Street")
+    send(db_conn, first, "answered", {"addr": {"answered": True, "value_ref": ref}, "job": {"text": "2025", "scope": "global"}})
+    worker.step(db_conn, graph)
+    _, second = queue(db_conn, 2, company="Globex")
+    worker.step(db_conn, graph)
+    assert run(db_conn, second)["status"] == "waiting_review" and llm.calls == []
+    assert canary.scan_database(db_conn, canary.secrets(Profile.load())) == []
+
+
 # ---------- 答案库 ----------
 
 def test_library_scopes(db_conn, one_card):
@@ -456,7 +473,7 @@ def test_heartbeat(db_conn):
 
 def test_canary_searches_requests(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LOCAL_DIR", tmp_path)
-    profile = canary.Profile({"profile": {"first_name": "Zebulon", "email": "z@example.test", "school": "Example University"},
+    profile = Profile({"profile": {"first_name": "Zebulon", "email": "z@example.test", "school": "Example University"},
                               "preset": {"sponsorship": "Yes", "race": "Martian"}})
     wanted = canary.secrets(profile)
     assert canary.skipped(profile) == ["preset.sponsorship"]
