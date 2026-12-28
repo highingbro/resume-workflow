@@ -157,7 +157,7 @@ def needles_from(data: object, prefix: str = "") -> dict[str, str]:
     return out
 
 
-GENERIC = {"yes", "no", "male", "female", "united states", "data science", "master of science", "san diego", "ca", "david"}
+GENERIC = {"yes", "no", "male", "female", "united states"}
 
 
 def scan(thread: str, cleanup: bool) -> int:

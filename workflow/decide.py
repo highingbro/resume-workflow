@@ -58,7 +58,9 @@ def undo(conn: psycopg.Connection, job_id: int) -> bool:
 def mark_applied(conn: psycopg.Connection, job_id: int) -> None:
     """手动投完了。tracker 的登记由 worker 做，这里只标成待登记。"""
     with conn.transaction():
-        _drop_queued(conn, job_id)
+        # 自动申请还在等我的也一起结束，不然审核队列里会留着一份已经投过的
+        conn.execute("update apply_runs set status = 'abandoned', pending_questions = null where job_id = %s "
+                     "and status in ('queued', 'waiting_answer', 'answered', 'waiting_review', 'reviewed')", (job_id,))
         conn.execute("update jobs set user_status = 'manual_applied', tracker_sync = 'pending', applied_at = now() "
                      "where id = %s", (job_id,))
 
