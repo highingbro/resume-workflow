@@ -490,3 +490,20 @@ def test_canary_searches_requests(tmp_path, monkeypatch):
     write("bad2.json", "Contact: Z@example.test")
     hits, n = canary.scan_requests(wanted)
     assert [(h.where, h.ref) for h in hits] == [("bad1.json", "preset.race"), ("bad2.json", "profile.email")] and n == 4
+
+
+def test_main_loop(db_conn, migrated_db, monkeypatch, capsys):
+    """一次只能开一个；运行时有心跳，按 Ctrl+C 停止后心跳清掉。"""
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    monkeypatch.setattr(worker.subprocess, "Popen", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "draft_manual", lambda conn: False)
+    seen = []
+
+    def stop(seconds):
+        seen.append(queue_ui.online(db_conn))
+        raise KeyboardInterrupt
+    monkeypatch.setattr(worker.time, "sleep", stop)
+    db_conn.execute("select pg_advisory_lock(%s)", (worker.LOCK_KEY,))
+    assert worker.main() == 1 and "已经有一个 worker" in capsys.readouterr().out
+    db_conn.execute("select pg_advisory_unlock(%s)", (worker.LOCK_KEY,))
+    assert worker.main() == 0 and seen == [True] and not queue_ui.online(db_conn)

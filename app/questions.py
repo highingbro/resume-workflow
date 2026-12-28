@@ -23,20 +23,22 @@ def ask(run: dict, q: dict) -> tuple[str, str]:
     if q["type"] == "checkbox" and len(q["options"]) == 1:
         value = q["options"][0] if st.checkbox("勾选", key=f"q-{key}") else ""
     elif q["options"] and q["multi"]:
-        value = "\n".join(st.multiselect("选一个或几个", q["options"], key=f"q-{key}"))
+        value = "\n".join(st.multiselect(q["label"], q["options"], key=f"q-{key}", placeholder="选一个或几个", label_visibility="collapsed"))
     elif q["options"]:
-        value = st.selectbox("选一个", q["options"], None, key=f"q-{key}") or ""
+        value = st.selectbox(q["label"], q["options"], None, key=f"q-{key}", placeholder="选一个", label_visibility="collapsed") or ""
     elif q["type"] == "textarea":
-        value = st.text_area("回答", key=f"q-{key}")
+        value = st.text_area(q["label"], key=f"q-{key}", label_visibility="collapsed")
     else:
-        value = st.text_input("回答" if q["type"] == "text" else "回答（选项太多没有列出来，填表时会按你写的去搜）", key=f"q-{key}")
+        value = st.text_input(q["label"], key=f"q-{key}", label_visibility="collapsed",
+                              placeholder="" if q["type"] == "text" else "选项太多没有列出来，填表时会按你写的去搜")
     if q["private"]:
         st.caption("这是个人信息：只写进本机的 local/profile.yaml，不上传。下次遇到同样的问题直接用。")
         return value.strip(), "private"
     for old in similar(q["label"], run["company"]):
         st.caption(f"答过相似的问题：{plain(old['question_text'])} → {plain(old['answer_text'])}")
     only_here = answers.scope_of(q["label"], run["company"]) == "company"
-    return value.strip(), st.radio("这个回答", SCOPES, 1 if only_here else 0, format_func=SCOPES.get, key=f"scope-{key}", horizontal=True)
+    return value.strip(), st.radio("适用范围", SCOPES, 1 if only_here else 0, format_func=SCOPES.get, key=f"scope-{key}", horizontal=True,
+                                   label_visibility="collapsed")
 
 
 @st.cache_data(ttl=600, show_spinner="正在查答过的相似问题…")
