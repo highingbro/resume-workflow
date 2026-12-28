@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<!-- 虚构的申请表。结构照 2026-12-27 的 job-boards.greenhouse.io 写：react-select 下拉框、藏起来的文件框、fieldset 复选框。
+     地址后面的参数控制提交后的结果：?after=confirm / code / spam；?extra=1 多一个字段；?captcha=1、?login=1 模拟拦截。 -->
+<html><head><meta charset="utf-8"><title>Data Intern - Acme</title>
+<style>.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)} .select__menu{border:1px solid #999}</style></head>
+<body><h1>Data Intern</h1><p>Thank you for your interest in Acme.</p>
+<form id="application-form" class="application--form" onsubmit="return send(event)">
+  <label id="first_name-label" for="first_name">First Name<span>*</span></label><input id="first_name" type="text" aria-required="true" maxlength="255">
+  <label for="last_name">Last Name<span>*</span></label><input id="last_name" type="text" aria-required="true" maxlength="255">
+  <label for="email">Email<span>*</span></label><input id="email" type="text" aria-required="true" maxlength="255">
+  <fieldset class="phone-input"><div class="sel" data-id="country" data-label="Country" data-req="true" data-many="Afghanistan +93|United Kingdom +44|United States +1"></div>
+    <div class="iti__country-container"><input id="iti-0__search-input" type="search" role="combobox"></div>
+    <label for="phone">Phone<span>*</span></label><input id="phone" type="tel" aria-required="true" maxlength="255"></fieldset>
+  <div class="sel" data-id="candidate-location" data-label="Location (City)" data-req="true" data-search="Springfield, Illinois, United States|Springfield, Ohio, United States|Spring Hill, Florida, United States"></div>
+  <div role="group" aria-labelledby="upload-label-resume" aria-required="true"><div id="upload-label-resume">Resume/CV<span>*</span></div>
+    <label class="visually-hidden" for="resume">Attach</label><input id="resume" class="visually-hidden" type="file"></div>
+  <div role="group" aria-labelledby="upload-label-cover_letter" aria-required="false"><div id="upload-label-cover_letter">Cover Letter</div>
+    <label class="visually-hidden" for="cover_letter">Attach</label><input id="cover_letter" class="visually-hidden" type="file"></div>
+  <div class="sel" data-id="question_1" data-label="Are you legally authorized to work in the United States?" data-req="true" data-options="Yes|No"></div>
+  <div class="sel" data-id="question_2" data-label="Can you work on site in Springfield five days a week?" data-req="true" data-options="Yes|No"></div>
+  <label for="question_3">Why do you want to work at Acme?<span>*</span></label><textarea id="question_3" aria-required="true" maxlength="600"></textarea>
+  <label for="question_4">Website</label><input id="question_4" type="text" aria-required="false" maxlength="255">
+  <fieldset class="checkbox" id="question_5[]" aria-required="true"><legend>Where did you hear about us?<span>*</span></legend>
+    <input type="checkbox" required id="question_5[]_1" name="question_5[]"><label for="question_5[]_1">LinkedIn</label>
+    <input type="checkbox" required id="question_5[]_2" name="question_5[]"><label for="question_5[]_2">Job board</label>
+    <input type="checkbox" required id="question_5[]_3" name="question_5[]"><label for="question_5[]_3">Other</label></fieldset>
+  <div class="sel" data-id="gender" data-label="Gender" data-req="false" data-options="Male|Female|Decline To Self Identify"></div>
+  <div id="more"></div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+const query = new URLSearchParams(location.search);
+if (query.get('extra')) document.getElementById('more').innerHTML = '<label for="question_9">Favorite color<span>*</span></label><input id="question_9" type="text" aria-required="true">';
+if (query.get('captcha')) document.body.insertAdjacentHTML('beforeend', '<iframe width="300" height="400" src="https://www.google.com/recaptcha/api2/bframe?x=1"></iframe>');
+if (query.get('login')) document.body.insertAdjacentHTML('afterbegin', '<input type="password">');
+for (const box of document.querySelectorAll('.sel')) {
+  const {id, label, req, options, many, search} = box.dataset;
+  box.innerHTML = `<label id="${id}-label" for="${id}">${label}${req === 'true' ? '<span>*</span>' : ''}</label><div class="select__control"><div class="select__value-container">
+    <input id="${id}" class="select__input" role="combobox" type="text" aria-required="${req}" aria-labelledby="${id}-label" autocomplete="off"></div></div><div class="spot"></div>
+    <input tabindex="-1" class="requiredInput" ${req === 'true' ? 'required' : ''} style="opacity:0">`;
+  const input = box.querySelector('.select__input'), spot = box.querySelector('.spot'), holder = box.querySelector('.select__value-container');
+  const filler = many ? Array.from({length: 80}, (_, i) => `Country ${i} +9${i}`) : [];
+  const show = list => { spot.innerHTML = '<div class="select__menu">' + list.map(o => `<div role="option">${o}</div>`).join('') + '</div>';
+    for (const o of spot.querySelectorAll('[role=option]')) o.onclick = () => { holder.querySelector('.select__single-value')?.remove();
+      holder.insertAdjacentHTML('afterbegin', `<div class="select__single-value">${o.innerText}</div>`); input.value = ''; spot.innerHTML = ''; }; };
+  input.onclick = () => { document.querySelectorAll('.spot').forEach(s => s.innerHTML = ''); show(search ? [] : many ? many.split('|').concat(filler) : options.split('|')); };
+  input.oninput = () => { const all = search ? search.split('|') : many ? many.split('|').concat(filler) : options.split('|');
+    setTimeout(() => show(all.filter(o => o.toLowerCase().includes(input.value.toLowerCase()))), search ? 400 : 0); };
+  input.onkeydown = e => { if (e.key === 'Escape') spot.innerHTML = ''; };
+}
+async function send(event) {
+  event.preventDefault();
+  const after = query.get('after') || 'confirm';
+  const code = document.getElementById('code');
+  const r = await fetch('/submit?after=' + (code ? 'confirm' : after), {method: 'POST', body: '{}'});
+  if (r.status === 428) document.getElementById('more').innerHTML = 'Enter the verification code sent to your email <input id="code" autocomplete="one-time-code">';
+  else if (after === 'spam') document.getElementById('more').innerText = 'Your application was flagged as possible spam.';
+  else { document.body.innerHTML = '<h1>Thank you for applying.</h1>'; }
+}
+</script></body></html>
