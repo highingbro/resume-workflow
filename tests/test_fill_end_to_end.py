@@ -38,7 +38,7 @@ def site(monkeypatch, db_conn):                                               # 
     def wait(page, posts, **kwargs):
         seen["attention"] = db_conn.execute("select attention from apply_runs").fetchone()[0]
         seen["values"] = page.evaluate("""() => ({cv: document.getElementById('resume').files[0]?.name, first: document.getElementById('first_name').value,
-            why: document.getElementById('question_3').value, left: document.getElementById('end-date-year-0').value,
+            why: document.getElementById('question_3').value, left: document.getElementById('end-date-year-0').value, firm: document.getElementById('company-name-0').value,
             chosen: [...document.querySelectorAll('.select__single-value')].map(e => e.innerText),
             boxes: [...document.querySelectorAll('fieldset.checkbox input')].map(e => e.checked)})""")
         page.evaluate("() => document.querySelectorAll('[required]').forEach(e => { e.required = false })")
@@ -76,6 +76,7 @@ def test_filled_checked_and_submitted(db_conn, graph, llm, site):             # 
     assert (r["status"], r["user_marked_submitted_at"], site["posts"]) == ("submitted", None, 1)
     shown = site["values"]
     assert (shown["cv"], shown["first"], shown["why"], shown["left"]) == ("resume_data.pdf", "Zebulon", "I like robots.", "2025")
+    assert shown["firm"] == "Zeta Robotics"                                   # 从 profile.yaml 的工作经历来，没有问过我
     assert shown["boxes"] == [False, True, False] and {"Springfield, Illinois, United States", "Yes", "No"} <= set(shown["chosen"])
     # 预设对不上选项的（性别）没有填上，要提醒我；填上的不提醒
     assert "Gender" in site["attention"] and "Resume" not in site["attention"] and "First Name" not in site["attention"]

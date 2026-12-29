@@ -40,14 +40,22 @@ BASIC = {
     r"\b(github|portfolio|website)\b": ("profile.github", TEXT),
     r"^country$": ("profile.country", CHOICE),
     r"^location \(?city\)?$": ("profile.location", CHOICE | TEXT),
+    r"^start date month$": ("profile.enroll_date#month", CHOICE | TEXT),
+    r"^start date year$": ("profile.enroll_date#year", CHOICE | TEXT),
     r"^end date month$": ("profile.grad_date#month", CHOICE | TEXT),
     r"^end date year$": ("profile.grad_date#year", CHOICE | TEXT),
+    r"^(current|present)?\W*(or )?(most recent|last|latest|previous) (employer|company)( name)?$": ("profile.employment.0.company", TEXT),
+    r"^(current|present)?\W*(or )?(most recent|last|latest|previous) (job )?(title|position|role)$": ("profile.employment.0.title", TEXT),
     r"^(discipline|major|field of study)$": ("profile.major", CHOICE | TEXT),
     r"\b(school|university)\b": ("profile.school", CHOICE | TEXT),
     r"(?<!what )\bdegree\b": ("profile.degree", CHOICE | TEXT),
     r"\b(graduation (date|year)|expected graduation)\b": ("profile.grad_date", CHOICE | TEXT),
     r"\b(resume|cv)\b": ("profile.resumes", frozenset({"file"})),
 }
+# 表单上「工作经历」那一段的字段 → profile.employment 里的键
+EMPLOYMENT = {"company name": "company", "title": "title", "start date month": "start_date#month", "start date year": "start_date#year",
+              "end date month": "end_date#month", "end date year": "end_date#year"}
+_SECTION = re.compile(r"^(Employment|Education)(?: (\d+))?: (.*)$")
 OPEN = re.compile(r"\b(why|describe|tell (us|me)|share|explain|elaborate|walk us through|what (excites|interests|motivates|draws|makes)|"
                   r"how (have|did|do|would|will) you|example of|in your own words)\b", re.I)
 # 联系地址、生日这类个人信息：profile.yaml 里没有，由我回答，只存本机
@@ -115,9 +123,14 @@ def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | Non
     """返回 (类别, 引用)；规则认不出返回 None。(basic, None) 和 (sensitive, None) 是没有现成答案的个人信息：问我，只存本机。"""
     whole = " ".join(mask_company(label, company).replace("*", " ").split())
     text = whole.rsplit(FOLLOWS, 1)[-1].strip(" :?")
-    if text.startswith("Employment: "):          # 工作经历的起止时间不能用毕业时间填
+    section, number = None, 1
+    if found := _SECTION.match(text):
+        section, number, text = found[1], int(found[2] or 1), found[3]
+    if section == "Employment":                  # 第几段就用第几段经历；认不出的项（比如「目前在职」）不猜
+        key = EMPLOYMENT.get(text.lower())
+        return ("basic", f"profile.employment.{number - 1}.{key}") if key else ("ask_user", None)
+    if section == "Education" and number > 1:    # profile.yaml 里只有现在的学校
         return "ask_user", None
-    education, text = text.startswith("Education: "), text.removeprefix("Education: ")
     if kind in TEXT | {"textarea"}:
         if _CONTACT.search(text):
             return "basic", None
@@ -135,7 +148,7 @@ def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | Non
         return "basic", "profile.full_name"
     if len(text.split()) > _BASIC_MAX_WORDS or any(p.search(text) for p in (_FOLLOW_UP, _SOURCE, _YES_NO, _SOMEONE_ELSE)):
         return None
-    if not education and re.search(r"^end date\b", text, re.I):      # 认不出在哪一段里：可能是离职时间
+    if not section and re.search(r"^(start|end) date\b", text, re.I):      # 认不出在哪一段里：可能是工作的，也可能是学校的
         return None
     for pattern, (ref, kinds) in BASIC.items():
         if kind in kinds and re.search(pattern, text, re.I):

@@ -3,7 +3,7 @@
 - 下拉框是 react-select：选项点开才有；国家、学校、城市这类很长或要联网搜索的，输入文字后再从候选项里选；
 - 简历是藏起来的文件框，直接设置文件；
 - 复选框一组一个 fieldset，标签在 legend 里；
-- 工作经历和教育经历两段里有同名的字段（End date year），标签前面加上 Employment: 或 Education: 来区分；
+- 工作经历和教育经历两段里有同名的字段（End date year），标签前面加上 Employment: 或 Education: 来区分，第二段是 Employment 2:；
 - 「如果是，请说明」这类跟着上一题走的，标签前面加上那道题。
 
 解析时只点开下拉框看选项，不填任何内容。所有字段 type 归为 text、textarea、select、checkbox、file 五种。
@@ -33,7 +33,11 @@ _UPLOAD_SECONDS = 20
 _READ = """form => {
   const clean = t => (t || '').replace(/\\s+/g, ' ').replace(/\\*\\s*$/, '').trim();
   const text = id => { const e = id && document.getElementById(id); return e ? clean(e.innerText) : ''; };
-  const section = e => e.closest('.employment--container') ? 'Employment: ' : e.closest('.education--container') ? 'Education: ' : '';
+  const section = e => {      // 同一段里点过「再加一段」的，编号在 id 末尾：company-name-1 是第二段
+    const name = e.closest('.employment--container') ? 'Employment' : e.closest('.education--container') ? 'Education' : '';
+    const n = Number((e.id.match(/-(\\d+)(?:_\\d+)?$/) || [0, 0])[1]);
+    return name && (n ? `${name} ${n + 1}: ` : `${name}: `);
+  };
   const fields = [];
   for (const e of form.querySelectorAll('input, textarea, fieldset.checkbox')) {
     if (e.tagName === 'FIELDSET') {

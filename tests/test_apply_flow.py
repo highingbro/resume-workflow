@@ -30,6 +30,10 @@ PROFILE = """profile:
   resumes:
     default: C:/zq/resume_general.pdf
     Data Engineering: C:/zq/resume_data.pdf
+  employment:
+    - company: Zeta Robotics
+      title: Zeta Intern
+      start_date: "2025-06"
 preset:
   sponsorship: "Nope-7731"
   eeo:
@@ -489,18 +493,22 @@ def test_without_llm_everything_unknown_is_mine(db_conn, graph, site, llm):
 
 def test_contact_details_missing_from_the_profile_are_private(db_conn, graph, site, llm):
     """地址不在 profile.yaml 里：问一次，只存本机，下次直接用；工作和教育的同名字段分开答。"""
-    site.form = [field("addr", "Physical Address"), field("job", "Employment: End date year"), field("edu", "Education: End date year")]
+    site.form = [field("addr", "Physical Address"), field("firm", "Employment: Company name"), field("job", "Employment: End date year"),
+                 field("edu", "Education: End date year")]
     save_custom("education end date year", "2028")
     _, first = queue(db_conn, 1)
     worker.step(db_conn, graph)
     asked = {q["field_id"]: q["private"] for q in run(db_conn, first)["pending_questions"]}
-    assert asked["addr"] is True and asked["job"] is False
-    ref = save_custom("physical address", "1 Zeta Street")
-    send(db_conn, first, "answered", {"addr": {"answered": True, "value_ref": ref}, "job": {"text": "2025", "scope": "global"}})
+    assert asked == {"addr": True, "job": True}                               # 公司名在 profile.yaml 里，不用问；离职时间没写才问
+    ref, year = save_custom("physical address", "1 Zeta Street"), save_custom("employment end date year", "2026")
+    send(db_conn, first, "answered", {"addr": {"answered": True, "value_ref": ref}, "job": {"answered": True, "value_ref": year}})
     worker.step(db_conn, graph)
     _, second = queue(db_conn, 2, company="Globex")
     worker.step(db_conn, graph)
     assert run(db_conn, second)["status"] == "waiting_review" and llm.calls == []
+    send(db_conn, second, "reviewed", {"action": "approve"})
+    worker.step(db_conn, graph)
+    assert site.filled == {"addr": "1 Zeta Street", "firm": "Zeta Robotics", "job": "2026", "edu": "2028"}
     assert canary.scan_database(db_conn, canary.secrets(Profile.load())) == []
 
 
@@ -602,9 +610,9 @@ def test_heartbeat(db_conn):
 def test_canary_searches_requests(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LOCAL_DIR", tmp_path)
     profile = Profile({"profile": {"first_name": "Zebulon", "email": "z@example.test", "school": "Example University"},
-                              "preset": {"sponsorship": "Yes", "race": "Martian"}})
+                              "preset": {"sponsorship": "Yes", "race": "Martian", "custom": {"ended": "2026", "month": "August"}}})
     wanted = canary.secrets(profile)
-    assert canary.skipped(profile) == ["preset.sponsorship"]
+    assert canary.skipped(profile) == ["preset.sponsorship", "preset.custom.ended", "preset.custom.month"]
     folder = tmp_path / "llm_requests"
     folder.mkdir()
 

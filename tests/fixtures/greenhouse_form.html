@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- 虚构的申请表。结构照 2026-12-27 的 job-boards.greenhouse.io 写：react-select 下拉框、藏起来的文件框、fieldset 复选框。
      地址后面的参数控制提交后的结果：?after=confirm / code / spam / slow（确认页晚两秒）/ silent（成功了但没有感谢的话）/ stay（成功了但表单还在）/
-     invalid（有一项不合格）；?extra=1 多一个字段；?follow=1 加两组「如果是，请说明」；?jd=1 职位描述里有像拒收、像确认页的话；?noid=1 表单没有 id；
+     invalid（有一项不合格）；?extra=1 多一个字段；?follow=1 加两组「如果是，请说明」；?jd=1 职位描述里有像拒收、像确认页的话；?noid=1 表单没有 id；?jobs=1 有两段工作经历；
      ?captcha=1、?login=1 模拟拦截。 -->
 <html><head><meta charset="utf-8"><title>Data Intern - Acme</title>
 <style>.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)} .select__menu{border:1px solid #999}</style></head>
@@ -26,7 +26,8 @@
     <input type="checkbox" required id="question_5[]_1" name="question_5[]"><label for="question_5[]_1">LinkedIn</label>
     <input type="checkbox" required id="question_5[]_2" name="question_5[]"><label for="question_5[]_2">Job board</label>
     <input type="checkbox" required id="question_5[]_3" name="question_5[]"><label for="question_5[]_3">Other</label></fieldset>
-  <div class="employment--container"><p>Employment</p><label for="end-date-year-0">End date year</label><input id="end-date-year-0" type="text" required></div>
+  <div class="employment--container"><p>Employment</p><label for="company-name-0">Company name<span>*</span></label><input id="company-name-0" type="text" required>
+    <label for="end-date-year-0">End date year</label><input id="end-date-year-0" type="text" required></div>
   <div class="education--container"><p>Education</p><label for="end-year--0">End date year</label><input id="end-year--0" type="text" required></div>
   <div class="sel" data-id="gender" data-label="Gender" data-req="false" data-options="Male|Female|Decline To Self Identify"></div>
   <div id="more"></div>
@@ -37,6 +38,7 @@ const query = new URLSearchParams(location.search);
 if (query.get('extra')) document.getElementById('more').innerHTML = '<label for="question_9">Favorite color<span>*</span></label><input id="question_9" type="text" aria-required="true">';
 if (query.get('follow')) document.getElementById('more').innerHTML = [['w', 'Worked here before?'], ['r', 'Any relatives here?']].map(([id, q]) =>
   `<label for="${id}1">${q}</label><input id="${id}1" type="text" aria-required="true"><label for="${id}2">If yes, please explain</label><textarea id="${id}2" aria-required="true"></textarea>`).join('');
+if (query.get('jobs')) document.querySelector('.employment--container').insertAdjacentHTML('beforeend', '<label for="company-name-1">Company name</label><input id="company-name-1" type="text">');
 if (query.get('jd')) document.querySelector('h1').insertAdjacentHTML('afterend', '<p>You will look for suspicious activity after an application has been received.</p>');
 if (query.get('noid')) document.querySelector('form').removeAttribute('id');
 if (query.get('captcha')) document.body.insertAdjacentHTML('beforeend', '<iframe width="300" height="400" src="https://www.google.com/recaptcha/api2/bframe?x=1"></iframe>');

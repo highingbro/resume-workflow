@@ -20,6 +20,12 @@ from workflow import config
 _COMBINED = {"profile.full_name": ("first_name", "last_name"), "profile.location": ("city", "state", "country")}
 
 
+def children(node: object) -> list[tuple[str, object]]:
+    """一段资料下面的各项。工作经历是列表，用序号当键：profile.employment.0 是最近的一段。"""
+    items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+    return [(str(key), value) for key, value in items]
+
+
 class ProfileError(RuntimeError):
     """profile.yaml 不在、格式不对，或写入后内容对不上。"""
 
@@ -49,9 +55,7 @@ class Profile:
             return (" " if ref == "profile.full_name" else ", ").join(p for p in pieces if p) or None
         node: object = self.data
         for key in ref.split("."):
-            if not isinstance(node, dict) or key not in node:
-                return None
-            node = node[key]
+            node = dict(children(node)).get(key)
         if node is None or isinstance(node, (dict, list)) or not str(node).strip():
             return None
         text = str(node).strip()
@@ -67,9 +71,9 @@ class Profile:
 
     def refs(self, section: str) -> list[str]:
         """某一段下面有值的全部引用（不含值），如 profile、preset、profile.resumes。"""
-        def walk(node: dict, prefix: str) -> list[str]:
-            return [ref for key, value in node.items()
-                    for ref in (walk(value, f"{prefix}.{key}") if isinstance(value, dict) else [f"{prefix}.{key}"])]
+        def walk(node: dict | list, prefix: str) -> list[str]:
+            return [ref for key, value in children(node)
+                    for ref in (walk(value, f"{prefix}.{key}") if isinstance(value, (dict, list)) else [f"{prefix}.{key}"])]
         node = self.data
         for key in section.split("."):
             node = node.get(key) or {}

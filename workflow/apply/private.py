@@ -1,8 +1,8 @@
 """哪些文字含有个人资料（§14）。界面用它拦住不该上传的回答，canary 用它检查已经存下的内容，两边是同一个标准。
 
 - 姓名、邮箱、电话、链接、简历路径和敏感题的预设：不能进云端，也不能给 LLM；
-- 学校、专业、城市这类：本来就在云端的经历卡片和求职条件里，不算泄露，canary 只列出来；
-- Yes、No 这类太短的分辨不了。
+- 学校、专业、城市、实习公司这类：本来就在云端的经历卡片和求职条件里，不算泄露，canary 只列出来；
+- Yes、No 这类太短的，和单独的年份、月份（工作经历的起止时间），到处都有，分辨不了。
 """
 
 from __future__ import annotations
@@ -11,7 +11,8 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from workflow.apply.profile import Profile
+from workflow.apply import options
+from workflow.apply.profile import Profile, children
 
 _NAMES = {"profile.first_name", "profile.last_name", "profile.preferred_first_name"}
 
@@ -24,15 +25,15 @@ class Secret:
 
 
 def _leaves(node: object, prefix: str = "") -> Iterator[tuple[str, str]]:
-    if isinstance(node, dict):
-        for key, value in node.items():
+    if isinstance(node, (dict, list)):
+        for key, value in children(node):
             yield from _leaves(value, f"{prefix}.{key}" if prefix else str(key))
     elif node is not None and str(node).strip():
         yield prefix, str(node).strip()
 
 
-def _too_short(value: str) -> bool:
-    return len(value) < 4
+def _too_common(value: str) -> bool:
+    return len(value) < 4 or bool(re.fullmatch(r"(19|20)\d\d", value)) or value.lower() in options.MONTHS
 
 
 def secrets(profile: Profile) -> list[Secret]:
@@ -41,7 +42,7 @@ def secrets(profile: Profile) -> list[Secret]:
         items["profile.full_name"] = full
     result = []
     for ref, value in items.items():
-        if _too_short(value):
+        if _too_common(value):
             continue
         digits = re.sub(r"\D", "", value)
         phone = len(digits) >= 10 and not re.search(r"[A-Za-z/@]", value)
@@ -58,7 +59,7 @@ def _words(value: str) -> str:
 
 
 def skipped(profile: Profile) -> list[str]:
-    return [ref for ref, value in _leaves(profile.data) if _too_short(value)]
+    return [ref for ref, value in _leaves(profile.data) if _too_common(value)]
 
 
 def contains(text: str, profile: Profile) -> bool:

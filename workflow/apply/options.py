@@ -33,7 +33,7 @@ STATES = dict(pair.split(" ", 1) for pair in (
     "PA Pennsylvania,RI Rhode Island,SC South Carolina,SD South Dakota,TN Tennessee,TX Texas,UT Utah,"
     "VT Vermont,VA Virginia,WA Washington,WV West Virginia,WI Wisconsin,WY Wyoming").split(","))
 _GROUP = {name: i for i, group in enumerate(_SYNONYMS) for name in group}
-_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 
 
 def norm(text: str) -> str:
@@ -45,10 +45,10 @@ def _dates(value: str) -> set[str]:
     """2028-06 的其他写法。单独的 06 也可能是月份下拉框里的 June。"""
     if found := re.fullmatch(r"(\d{4})-(\d{2})(?:-\d{2})?", value.strip()):
         year, month = found[1], int(found[2])
-        name = _MONTHS[month - 1]
+        name = MONTHS[month - 1]
         return {f"{name} {year}", f"{name[:3]} {year}", f"{month:02d} {year}", f"{month} {year}", f"{year} {month:02d}"}
     if re.fullmatch(r"(0[1-9]|1[0-2])", value.strip()):
-        name = _MONTHS[int(value) - 1]
+        name = MONTHS[int(value) - 1]
         return {name, name[:3], str(int(value))}
     return set()
 

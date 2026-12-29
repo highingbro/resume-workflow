@@ -53,12 +53,14 @@ def test_parse(page):
         ("question_2", "select", "Can you work on site in Springfield five days a week?", True),
         ("question_3", "textarea", "Why do you want to work at Acme?", True), ("question_4", "text", "Website", False),
         ("question_5[]", "checkbox", "Where did you hear about us?", True),
-        ("end-date-year-0", "text", "Employment: End date year", True), ("end-year--0", "text", "Education: End date year", True), ("gender", "select", "Gender", False)]
+        ("company-name-0", "text", "Employment: Company name", True), ("end-date-year-0", "text", "Employment: End date year", True), ("end-year--0", "text", "Education: End date year", True), ("gender", "select", "Gender", False)]
     by_id = {f["field_id"]: f for f in fields}
     assert by_id["question_1"]["options"] == ["Yes", "No"] and by_id["question_5[]"]["options"] == ["LinkedIn", "Job board", "Other"]
     assert by_id["country"]["options"] == [] and by_id["country"]["search"] and by_id["question_3"]["max_chars"] == 600
     assert page.locator(".select__single-value").count() == 0 and page.locator("#first_name").input_value() == ""      # 只看不填
     assert greenhouse.same_form(fields, greenhouse.parse(page, frame))
+    _, frame = opened(page, "?jobs=1")
+    assert [f["label"] for f in greenhouse.parse(page, frame) if "Company" in f["label"]] == ["Employment: Company name", "Employment 2: Company name"]
     _, frame = opened(page, "?extra=1")
     assert not greenhouse.same_form(fields, greenhouse.parse(page, frame))
 

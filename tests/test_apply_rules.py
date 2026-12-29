@@ -28,7 +28,13 @@ from workflow.llm import client
     ("What are your salary expectations?", "text", ("sensitive", "preset.salary")),
     ("By typing my name below, I confirm that the facts in this application are true to the best of my knowledge.", "text", ("basic", "profile.full_name")),
     ("Please sign by entering your full legal name", "text", ("basic", "profile.full_name")), ("Signature", "text", ("basic", "profile.full_name")),
-    ("Education: End date year", "text", ("basic", "profile.grad_date#year")), ("Employment: End date year", "text", ("ask_user", None)),
+    ("Education: End date year", "text", ("basic", "profile.grad_date#year")), ("Education: Start date month", "select", ("basic", "profile.enroll_date#month")),
+    ("Employment: Company name", "text", ("basic", "profile.employment.0.company")), ("Employment: Title", "text", ("basic", "profile.employment.0.title")),
+    ("Employment: Start date month", "select", ("basic", "profile.employment.0.start_date#month")),
+    ("Employment: End date year", "text", ("basic", "profile.employment.0.end_date#year")),
+    ("Employment 2: Company name", "text", ("basic", "profile.employment.1.company")), ("Employment: Current role", "checkbox", ("ask_user", None)),
+    ("Education 2: School", "select", ("ask_user", None)), ("Current/Most Recent Employer", "text", ("basic", "profile.employment.0.company")),
+    ("Most Recent Job Title", "text", ("basic", "profile.employment.0.title")),
     ("Education: School", "select", ("basic", "profile.school")), ("Physical Address", "text", ("basic", None)), ("Zip code", "text", ("basic", None)),
     ("Why Acme?", "textarea", ("open", None)), ("Describe a project you are proud of.", "textarea", ("open", None)),
     # 问具体身份的：不管 LLM 用不用得了，都只存本机
@@ -50,7 +56,7 @@ def test_rules(label, kind, expected):
     ('If you selected "other" in the school drop down, tell us where you go to school', "text", "Acme"),
     ("How did you hear about us (LinkedIn, website, other)?", "text", "Acme"), ("How did you hear about us? Please describe.", "textarea", "Acme"),
     ("If yes, please explain.", "textarea", "Acme"), ("Please enter your manager's name", "text", "Acme"),
-    ("Education: Start date year", "text", "Acme"), ("End date year*", "text", "Acme"), ("High school GPA", "text", "Acme"),
+    ("Current company", "text", "Acme"), ("Start date year", "text", "Acme"), ("End date year*", "text", "Acme"), ("High school GPA", "text", "Acme"),
     ("Emergency contact phone", "text", "Acme"), ("Manager's email", "text", "Acme"), ("Do you like snacks? → If yes, please explain", "textarea", "Acme"),
     ("How will you reach us?", "select", "Acme"),
      ("How do you address feedback?", "text", "Acme"), ("Gender", "text", "Acme"), ("Anything else?", "textarea", "Acme"),
@@ -141,6 +147,9 @@ profile:
   state: IL
   country: United States
   grad_date: "2028-06"          # 年-月
+  employment:
+    - {company: Zeta Robotics, title: Zeta Intern, start_date: "2025-06", end_date: ""}
+    - {company: Quark Labs, end_date: "2023-09"}
   resumes:
     default: C:/r.pdf
     AI Engineering: C:/ai.pdf
@@ -159,6 +168,11 @@ def test_references(tmp_path):
     p = Profile.load(path)
     assert (p.value("profile.full_name"), p.value("profile.location")) == ("Alex Doe", "Springfield, IL, United States")
     assert (p.value("profile.grad_date#month"), p.value("profile.grad_date#year")) == ("06", "2028")
+    assert (p.value("profile.employment.0.company"), p.value("profile.employment.0.start_date#month"), p.value("profile.employment.1.end_date#year")) == \
+        ("Zeta Robotics", "06", "2023")
+    assert p.value("profile.employment.0.end_date#year") is None and p.value("profile.employment.2.company") is None and p.value("profile.employment") is None
+    assert p.refs("profile.employment") == ["profile.employment.0.company", "profile.employment.0.title", "profile.employment.0.start_date",
+                                            "profile.employment.1.company", "profile.employment.1.end_date"]
     assert p.value("preset.salary") is None and p.value("profile.nothing.here") is None and p.value("preset.eeo") is None
     assert p.resume_ref("AI Engineering") == "profile.resumes.AI Engineering" and p.resume_ref("Backend") == p.resume_ref(None) == "profile.resumes.default"
     assert p.preset_refs() == ["preset.work_auth", "preset.eeo.gender"]
