@@ -83,5 +83,5 @@ FILL_ATTEMPTS = 3              # 一个字段最多填几次：第一次，加�
 FORM_CHANGES_ALLOWED = 1       # 填表时发现表单变了，最多重新做几次计划，再变就转手动
 FACTS_PER_QUESTION = 8         # 每道开放题检索几张事实卡片
 JD_SENTENCES_MAX = 40          # 写草稿时给 LLM 的 JD 句子数上限
-MAX_STORED_OPTIONS = 60        # 选项比这多的（国家、学校）不存，填写时输入文字再选
+MAX_STORED_OPTIONS = 90        # 选项比这多的（国家、学校）不存，填写时输入文字再选；专业有 72 项，学校的列表每次只给 100 项
 ANSWER_SIMILARITY = 0.85       # 答案库的相似问题：余弦相似度不低于它才作为建议

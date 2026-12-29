@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from fake_app import app, no_real_waiting, text  # noqa: F401
-from test_apply_flow import db_conn, graph, llm, queue, run, site, to_review  # noqa: F401
+from test_apply_flow import FORM, db_conn, graph, llm, queue, run, site, to_review  # noqa: F401
 from workflow import config, worker
 from workflow.apply.fillers.base import Outcome
 from workflow.apply.profile import Profile
@@ -160,6 +160,7 @@ def test_keep_an_answer_on_this_computer(pages, db_conn, graph, site):          
 def test_missing_resume_and_unclear_submission_are_explained(pages, db_conn, graph, site, llm, tmp_path):   # noqa: F811
     _, run_id = queue(db_conn)
     llm.presets = {"Security level held": "preset.sponsorship"}
+    site.form = [f | ({"options": ["None", "Nope-7731"]} if f["field_id"] == "clear" else {}) for f in FORM]
     to_review(db_conn, graph, run_id)
     app = pages("review.py")
     app.button(key=f"open-{run_id}").click().run()

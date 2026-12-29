@@ -19,7 +19,7 @@ from playwright.sync_api import Page, sync_playwright
 from psycopg.types.json import Jsonb
 
 from workflow import config, tracker_bridge
-from workflow.apply import answers, archive, classify, drafting
+from workflow.apply import answers, archive, classify, drafting, options
 from workflow.apply.fillers import base, greenhouse
 from workflow.apply.profile import Profile, custom_ref
 from workflow.jd.acquire import get_jd
@@ -148,11 +148,15 @@ class Nodes:
             found = classify.by_rule(f["label"], f["type"], job["company"])
             category, ref = found or ("ask_user", None)
             answer_id = None
-            # 没有对应的值：看看以前有没有答过。个人信息只查本机，不查云端的答案库
-            if f["type"] != "file" and (ref is None or not profile.value(ref)):
+            if f["type"] != "file":
+                # 资料里的值，或者以前答过的（个人信息只查本机，不查云端的答案库），要在这张表的选项里选得出来才能用
                 own = custom_ref(classify.question_norm(f["label"], job["company"]))
-                if profile.value(own):
-                    category, ref = "sensitive", own
+                held = [r for r in (ref, own) if r and profile.value(r)]
+                usable = [r for r in held if options.fits(profile.value(r), f["options"], f["multi"])]
+                if held:
+                    # 选不出来的：必填就问我，回答只存本机，下次直接用；选填的留着，填表时提醒我在浏览器里选
+                    ref = usable[0] if usable else None if f["required"] else held[0]
+                    category = "sensitive" if ref == own or category not in ("basic", "sensitive") else category
                 elif category in ("open", "ask_user"):
                     answer_id = answers.exact(self.conn, f["label"], job["company"], job["company_norm"], state["job_id"])
                     if answer_id is not None:
@@ -165,6 +169,8 @@ class Nodes:
         for f in unknown:
             # LLM 用不了或者漏掉的，不知道是不是个人信息：当成是，回答只存本机
             category, preset = sorted_by_llm.get(f["field_id"], ("sensitive", None))
+            if preset and f["required"] and not options.fits(profile.value(preset), f["options"], f["multi"]):
+                preset = None
             plan[f["field_id"]].update(category=category, value_ref=preset, suggested=preset is not None)
         return {"plan": plan, "pending": [], "draft_attempts": {}, "fill_outcome": None}
 

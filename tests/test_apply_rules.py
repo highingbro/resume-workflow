@@ -137,6 +137,11 @@ def test_option_matching(value, choices, expected):
     assert options.match(value, choices) == expected
 
 
+def test_fits():
+    assert options.fits("Yes", ["Yes", "No"]) and not options.fits("Robot Science", ["Statistics"])
+    assert options.fits("anything", []) and options.fits("A\nB", ["A", "B", "C"], multi=True) and not options.fits("A\nZ", ["A", "B"], multi=True)
+
+
 # ---------- 本机预设 ----------
 
 PROFILE = """# 我的资料

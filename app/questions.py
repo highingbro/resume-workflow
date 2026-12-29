@@ -32,7 +32,7 @@ def ask(run: dict, q: dict) -> tuple[str, str]:
         value = st.text_input(q["label"], key=f"q-{key}", label_visibility="collapsed",
                               placeholder="" if q["type"] == "text" else "选项太多没有列出来，填表时会按你写的去搜")
     if q["private"]:
-        st.caption("这是个人信息：只写进本机的 local/profile.yaml，不上传。下次遇到同样的问题直接用。")
+        st.caption("这是个人信息，或者你的资料对不上这里的选项。回答只写进本机的 local/profile.yaml，不上传，下次遇到同样的问题直接用。")
         return value.strip(), "private"
     for old in similar(q["label"], run["company"]):
         st.caption(f"答过相似的问题：{plain(old['question_text'])} → {plain(old['answer_text'])}")

@@ -48,7 +48,8 @@ def field(field_id, label, kind="text", required=True, options=(), multi=False, 
 
 
 FORM = [field("name", "First Name"), field("mail", "Email"), field("cv", "Resume/CV", "file"),
-        field("visa", "Will you require visa sponsorship?", "select", options=["Yes", "No"]),
+        field("visa", "Will you require visa sponsorship?", "select", options=["Yes", "Nope-7731"]),
+        field("sex", "Gender", "select", required=False, options=["Male", "Female"]),
         field("shirt", "T-shirt size"), field("clear", "Security level held", "select", options=["None", "Level-Zeta-5519"]),
         field("why", "Why Acme?", "textarea"), field("extra", "Favorite color", required=False)]
 CLASSES = {"T-shirt size": "ask_user", "Security level held": "sensitive", "Favorite color": "ask_user"}
@@ -215,7 +216,7 @@ def test_whole_application(db_conn, graph, site, llm, tmp_path):
     worker.step(db_conn, graph)
     r = run(db_conn, run_id)
     assert (r["status"], r["tracker_sync"], r["error"]) == ("submitted", "pending", None) and r["submitted_at"] and r["fill_started_at"]
-    assert site.filled == {"name": "Zebulon", "mail": "zebulon.quark@example.test", "cv": f"{tmp_path.as_posix()}/resume_data.pdf", "visa": "Nope-7731",
+    assert site.filled == {"name": "Zebulon", "mail": "zebulon.quark@example.test", "cv": f"{tmp_path.as_posix()}/resume_data.pdf", "visa": "Nope-7731", "sex": "Prefer-not-8842",
                            "shirt": "Large", "clear": "Level-Zeta-5519", "why": "I built it."}
     assert r["review_result"]["fields"]["shirt"] == {"category": "known", "type": "text", "required": True, "edited": True,
                                                      "check_passed": None, "filled": True}
@@ -409,6 +410,47 @@ def test_lost_database_does_not_close_the_window(migrated_db):
     with psycopg.connect(migrated_db, autocommit=True) as c:
         waiting = nodes.Nodes(c)
     assert c.closed and waiting._marked({"run_id": "x"}) is False and waiting._remind({"run_id": "x"}, "hi") is None
+
+
+def test_details_that_do_not_match_the_choices_are_asked_once(db_conn, graph, site, llm):
+    """资料里的写法不在选项里：必填的问一次，只存本机，以后遇到同样的题直接用；选填的不问，填表时提醒我。"""
+    profile = Profile.load()
+    assert profile.value("preset.eeo.gender") == "Prefer-not-8842"
+    subjects = ["Computer Science", "Statistics"]
+    save_custom("unused", "x")                                               # custom 里已经有别的回答
+    text = config.PROFILE_PATH.read_text(encoding="utf-8").replace("  phone:", "  major: Robot Science\n  phone:")
+    config.PROFILE_PATH.write_text(text, encoding="utf-8")
+    site.form = [field("major", "Education: Discipline", "select", options=subjects), field("sex", "Gender", "select", options=["Man", "Woman"]),
+                 field("sex2", "What is your gender?", "select", required=False, options=["Man", "Woman"])]
+    _, first = queue(db_conn, 1)
+    worker.step(db_conn, graph)
+    questions = run(db_conn, first)["pending_questions"]
+    assert [(q["field_id"], q["private"], q["options"]) for q in questions] == [("major", True, subjects), ("sex", True, ["Man", "Woman"])]
+    send(db_conn, first, "answered", {"major": {"answered": True, "value_ref": save_custom("education discipline", "Computer Science")},
+                                      "sex": {"answered": True, "value_ref": save_custom("gender", "Woman")}})
+    worker.step(db_conn, graph)
+    assert run(db_conn, first)["status"] == "waiting_review" and graph.get_state(worker.thread(first)).values["plan"]["sex2"]["value_ref"] == "preset.eeo.gender"
+
+    _, second = queue(db_conn, 2, company="Globex")
+    worker.step(db_conn, graph)
+    send(db_conn, second, "reviewed", {"action": "approve"})
+    worker.step(db_conn, graph)
+    assert (site.filled["major"], site.filled["sex"]) == ("Computer Science", "Woman") and llm.calls == []
+    levels = {s.ref.split(".")[2].rsplit("_", 1)[0]: s.level for s in canary.secrets(Profile.load()) if ".custom." in s.ref}
+    assert levels == {"education_discipline": "common", "gender": "private"}          # 专业名到处都有，不能当成隐私
+
+    site.form = [field("major", "Education: Discipline", "select", options=["Mathematics", "Other"])]      # 答过的在这张表里也没有
+    _, third = queue(db_conn, 3, company="Initech")
+    worker.step(db_conn, graph)
+    assert [q["field_id"] for q in run(db_conn, third)["pending_questions"]] == ["major"]
+
+
+def test_suggested_preset_must_match_the_choices(db_conn, graph, site, llm):
+    """LLM 建议的预设在选项里选不出来：必填的改成问我。"""
+    llm.presets = {"Security level held": "preset.sponsorship"}
+    _, run_id = queue(db_conn)
+    worker.step(db_conn, graph)
+    assert [q["field_id"] for q in run(db_conn, run_id)["pending_questions"]] == ["shirt", "clear"]
 
 
 def test_answers_follow_their_question_company_and_job(db_conn, graph, site, llm):

@@ -69,6 +69,11 @@ def _place(value: str, options: list[str]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def fits(value: str, options: list[str], multi: bool = False) -> bool:
+    """这个值能不能在选项里选出来。没有选项的（文本框，或者要搜索的下拉框）事先看不出来，算能。"""
+    return not options or all(match(v, options) is not None for v in (value.split("\n") if multi else [value]))
+
+
 def match(value: str, options: list[str]) -> str | None:
     """返回对应的那个选项的原文；没有、或者分不清是哪个，返回 None。"""
     # 电话区号的国家列表写成「United States +1」

@@ -83,6 +83,27 @@ def test_fill(page, tmp_path):
     assert page.locator(".select__single-value").count() == 4
 
 
+def test_slow_menus_are_waited_for(page):
+    """菜单慢半拍才出来、第一下没点开，都要读到选项；不然同一张表读两次会不一样。"""
+    _, frame = opened(page)
+    planned = greenhouse.parse(page, frame)
+    page.evaluate("""() => { let first = true; for (const id of ['question_1', 'gender']) {
+        const e = document.getElementById(id), open = e.onclick;
+        e.onclick = () => { if (id === 'gender' && first) { first = false; return } setTimeout(open, 900) } } }""")
+    assert greenhouse.same_form(planned, greenhouse.parse(page, frame))
+
+
+def test_school_is_found_with_a_shorter_search(page):
+    """它的列表里写法不一样，用全名搜不到：去掉后面的词再搜，但仍然只选完全对得上的。"""
+    _, frame = opened(page, "?edu=1")
+    fields = {f["field_id"]: f for f in greenhouse.parse(page, frame)}
+    assert fields["school--0"]["search"] and len(fields["discipline--0"]["options"]) == 72
+    assert greenhouse.fill(page, frame, fields["school--0"], "Example University Springfield") is True
+    assert page.locator(".select__single-value").all_inner_texts() == ["Example University - Springfield"]
+    assert greenhouse.fill(page, frame, fields["school--0"], "Example University Capital City") is None
+    assert greenhouse.fill(page, frame, fields["discipline--0"], "Robot Science") is None
+
+
 def test_fill_checks_what_the_page_shows(page, tmp_path):
     """选了 Yes 页面却显示别的、文件被页面丢掉，都不能说成填好了。"""
     resume = tmp_path / "resume.pdf"

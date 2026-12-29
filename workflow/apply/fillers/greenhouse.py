@@ -117,9 +117,19 @@ def parse(page: Page, frame: Frame) -> list[dict]:
 
 
 def _open_menu(page: Page, frame: Frame, locator: str) -> list[str]:
-    frame.locator(locator).click(force=True, timeout=_FIELD_TIMEOUT_MS)
-    page.wait_for_timeout(150)
-    return _shown_options(frame)
+    """点开下拉框，等选项出来。菜单有时慢半拍，有的还要联网加载：等得不够会读成没有选项，被当成「表单变了」。"""
+    if frame.locator(_MENU).count():
+        page.keyboard.press("Escape")                # 上一个还没收起来，免得读到它的选项
+    for _ in range(2):
+        frame.locator(locator).click(force=True, timeout=_FIELD_TIMEOUT_MS)
+        page.wait_for_timeout(150)
+        for _ in range(20):
+            if (shown := _shown_options(frame)) or frame.locator(f"{_MENU}-notice--no-options").count():
+                return shown
+            page.wait_for_timeout(100)
+        if frame.locator(_MENU).count():
+            break                                    # 开了，只是要输入文字才有选项
+    return []
 
 
 def _shown_options(frame: Frame) -> list[str]:
@@ -189,26 +199,41 @@ def _selected(frame: Frame, field: dict, chosen: str) -> bool:
     return any(t == options.norm(chosen) or not re.search("[a-z]", t) for t in shown)
 
 
+def _search(page: Page, frame: Frame, field: dict, value: str) -> str | None:
+    """在要搜索的下拉框里找。地点按城市名搜，其他按全名搜；没有结果就逐步去掉后面的词：
+    「Example University Springfield」在它的列表里是「Example University - Springfield」，用全名搜不到。"""
+    words = value.split(",")[0].split()
+    for n in range(len(words), max(0, min(len(words), 2) - 1), -1):
+        frame.locator(field["locator"]).fill(" ".join(words[:n]), timeout=_FIELD_TIMEOUT_MS)
+        for tick in range(12):
+            page.wait_for_timeout(300)
+            shown = _shown_options(frame)
+            if (chosen := options.match(value, shown)) is not None:
+                return chosen
+            loading = frame.locator(f"{_MENU}-notice--loading").count()
+            if frame.locator(f"{_MENU}-notice--no-options").count() or (shown and not loading and tick >= 4):
+                break
+    return None
+
+
 def _select(page: Page, frame: Frame, field: dict, value: str) -> bool | None:
     if field["multi"] and (done := options.match(value, field["options"])) and _selected(frame, field, done):
         return True                                  # 重试时，选过的那几项已经不在菜单里了
     shown = _open_menu(page, frame, field["locator"])
     chosen = options.match(value, shown)
     if chosen is None and field.get("search"):
-        # 搜索框：地点按城市名搜，其他按全名搜
-        frame.locator(field["locator"]).fill(value.split(",")[0], timeout=_FIELD_TIMEOUT_MS)
-        for _ in range(12):
-            page.wait_for_timeout(300)
-            if (chosen := options.match(value, _shown_options(frame))) is not None:
-                break
+        chosen = _search(page, frame, field, value)
     if chosen is None:
         frame.locator(field["locator"]).fill("", timeout=_FIELD_TIMEOUT_MS)
         page.keyboard.press("Escape")
         return None
     option: Locator = frame.locator(f"{_MENU} [role=option]").nth(_shown_options(frame).index(chosen))
     option.click(timeout=_FIELD_TIMEOUT_MS)
-    page.wait_for_timeout(100)
-    return _selected(frame, field, chosen)
+    for _ in range(10):
+        page.wait_for_timeout(100)
+        if _selected(frame, field, chosen):
+            return True
+    return False
 
 
 def form_present(page: Page) -> bool:

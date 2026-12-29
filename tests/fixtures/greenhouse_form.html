@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- 虚构的申请表。结构照 2026-12-27 的 job-boards.greenhouse.io 写：react-select 下拉框、藏起来的文件框、fieldset 复选框。
      地址后面的参数控制提交后的结果：?after=confirm / code / spam / slow（确认页晚两秒）/ silent（成功了但没有感谢的话）/ stay（成功了但表单还在）/
-     invalid（有一项不合格）；?extra=1 多一个字段；?follow=1 加两组「如果是，请说明」；?jd=1 职位描述里有像拒收、像确认页的话；?noid=1 表单没有 id；?jobs=1 有两段工作经历；
+     invalid（有一项不合格）；?extra=1 多一个字段；?follow=1 加两组「如果是，请说明」；?jd=1 职位描述里有像拒收、像确认页的话；?noid=1 表单没有 id；?jobs=1 有两段工作经历；?edu=1 多出学校（要搜索）和专业（72 项）；
      ?captcha=1、?login=1 模拟拦截。 -->
 <html><head><meta charset="utf-8"><title>Data Intern - Acme</title>
 <style>.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)} .select__menu{border:1px solid #999}</style></head>
@@ -38,6 +38,9 @@ const query = new URLSearchParams(location.search);
 if (query.get('extra')) document.getElementById('more').innerHTML = '<label for="question_9">Favorite color<span>*</span></label><input id="question_9" type="text" aria-required="true">';
 if (query.get('follow')) document.getElementById('more').innerHTML = [['w', 'Worked here before?'], ['r', 'Any relatives here?']].map(([id, q]) =>
   `<label for="${id}1">${q}</label><input id="${id}1" type="text" aria-required="true"><label for="${id}2">If yes, please explain</label><textarea id="${id}2" aria-required="true"></textarea>`).join('');
+if (query.get('edu')) document.getElementById('more').innerHTML = `<div class="education--container">
+  <div class="sel" data-id="school--0" data-label="School" data-req="true" data-search="Example University - Shelbyville|Example University - Springfield|Example College"></div>
+  <div class="sel" data-id="discipline--0" data-label="Discipline" data-req="true" data-options="${['Computer Science', ...Array.from({length: 71}, (_, i) => 'Subject ' + i)].join('|')}"></div></div>`;
 if (query.get('jobs')) document.querySelector('.employment--container').insertAdjacentHTML('beforeend', '<label for="company-name-1">Company name</label><input id="company-name-1" type="text">');
 if (query.get('jd')) document.querySelector('h1').insertAdjacentHTML('afterend', '<p>You will look for suspicious activity after an application has been received.</p>');
 if (query.get('noid')) document.querySelector('form').removeAttribute('id');
@@ -49,12 +52,15 @@ for (const box of document.querySelectorAll('.sel')) {
     <input id="${id}" class="select__input" role="combobox" type="text" aria-required="${req}" aria-labelledby="${id}-label" autocomplete="off"></div></div><div class="spot"></div>
     <input tabindex="-1" class="requiredInput" ${req === 'true' ? 'required' : ''} style="opacity:0">`;
   const input = box.querySelector('.select__input'), spot = box.querySelector('.spot'), holder = box.querySelector('.select__value-container');
-  const filler = many ? Array.from({length: 80}, (_, i) => `Country ${i} +9${i}`) : [];
+  const filler = many ? Array.from({length: 160}, (_, i) => `Country ${i} +9${i}`) : [];
+  const notice = (kind, text) => { spot.innerHTML = `<div class="select__menu"><div class="select__menu-notice select__menu-notice--${kind}">${text}</div></div>`; };
   const show = list => { spot.innerHTML = '<div class="select__menu">' + list.map(o => `<div role="option">${o}</div>`).join('') + '</div>';
+    if (!list.length && input.value) notice('no-options', 'No options');
     for (const o of spot.querySelectorAll('[role=option]')) o.onclick = () => { holder.querySelector('.select__single-value')?.remove();
       holder.insertAdjacentHTML('afterbegin', `<div class="select__single-value">${o.innerText}</div>`); input.value = ''; spot.innerHTML = ''; }; };
   input.onclick = () => { document.querySelectorAll('.spot').forEach(s => s.innerHTML = ''); show(search ? [] : many ? many.split('|').concat(filler) : options.split('|')); };
   input.oninput = () => { const all = search ? search.split('|') : many ? many.split('|').concat(filler) : options.split('|');
+    if (search) notice('loading', 'Loading...');
     setTimeout(() => show(all.filter(o => o.toLowerCase().includes(input.value.toLowerCase()))), search ? 400 : 0); };
   input.onkeydown = e => { if (e.key === 'Escape') spot.innerHTML = ''; };
 }
