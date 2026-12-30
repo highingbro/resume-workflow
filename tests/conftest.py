@@ -8,6 +8,13 @@ from workflow import db
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
+def pytest_terminal_summary(terminalreporter):
+    """没有测试库时会跳过一百多个测试，结尾却是绿的：明说一声。"""
+    skipped = sum("TEST_DATABASE_URL" in str(report.longrepr) for report in terminalreporter.stats.get("skipped", []))
+    if skipped:
+        terminalreporter.write_line(f"注意：没有设置 TEST_DATABASE_URL，跳过了 {skipped} 个数据库测试，这次结果不完整", yellow=True)
+
+
 @pytest.fixture(scope="session")
 def test_db_url() -> str:
     """CI 里是 pgvector 服务容器；本机需要自己起一个测试库。测试会清空 public schema。"""

@@ -15,7 +15,7 @@ import re
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Frame, Locator, Page
+from playwright.sync_api import Frame, Locator, Page, Request
 
 from workflow import config
 from workflow.apply import classify, options
@@ -24,7 +24,7 @@ from workflow.jd.fetch import api_url
 
 HOSTS = ("greenhouse.io",)
 # 提交发往这几个域名（2026-12-13 真实提交过一次）。同一个页面还会往 c.spl.greenhouse.io 发统计请求，简历传到 S3，都不是提交
-SUBMIT_HOSTS = ("boards.greenhouse.io", "boards.eu.greenhouse.io", "boards.anz.greenhouse.io")
+_SUBMIT_HOSTS = ("boards.greenhouse.io", "boards.eu.greenhouse.io", "boards.anz.greenhouse.io")
 FORM = "form#application-form, form.application--form"
 _MENU = ".select__menu"
 _FIELD_TIMEOUT_MS = 5_000
@@ -73,6 +73,12 @@ _READ = """form => {
   }
   return fields;
 }"""
+
+
+def is_submission(request: Request) -> bool:
+    parts = urlsplit(request.url)
+    # cdn-cgi 是 Cloudflare 的检测请求
+    return request.method == "POST" and (parts.hostname or "").endswith(_SUBMIT_HOSTS) and "/cdn-cgi/" not in parts.path
 
 
 def _locator(field_id: str) -> str:

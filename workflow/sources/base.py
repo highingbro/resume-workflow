@@ -14,6 +14,10 @@ _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _INTERN_TITLE = re.compile(r"\b(intern|interns|internship|internships|co-?op)\b", re.I)
 
 
+class BoardGone(Exception):
+    """这家公司的 board 不存在了（404）。"""
+
+
 @dataclass
 class Posting:
     source: str                      # simplify / greenhouse / ashby
@@ -70,3 +74,11 @@ def external_id(url: str) -> str | None:
 
 def is_internship(title: str) -> bool:
     return bool(_INTERN_TITLE.search(title))
+
+
+def parse_time(value: str | None) -> datetime | None:
+    """接口里的 ISO 时间；没有或格式不对返回 None。"""
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None

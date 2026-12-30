@@ -16,7 +16,7 @@ from workflow.apply.classify import question_norm
 from workflow.apply.profile import Profile, ProfileError, save_custom
 
 STATUS = {"submitted": "已提交", "abandoned": "已放弃", "blocked": "被拦截，转到手动投递清单", "closed": "岗位已关闭",
-          "rejected": "平台拒收，转到手动投递清单", "failed": "出错"}
+          "rejected": "平台拒收，转到手动投递清单"}
 SOURCE = {"profile": "个人资料", "preset": "预设"}
 BUSY = ("queued", "running", "answered", "reviewed")
 NOTHING = "（留空，我在浏览器里填）"
@@ -242,10 +242,19 @@ for run in waiting:
         if run is current:
             review(run)
 
+if failed := queue.runs(conn, "failed"):
+    st.subheader("出错的")
+    for run in failed:
+        left, right = st.columns([4, 2], vertical_alignment="center")
+        left.markdown(name(run) + (f"  \n:gray[{plain(run['error'])}]" if run["error"] else ""))
+        with right.container(horizontal=True, horizontal_alignment="right"):
+            st.button("重新排队", key=f"requeue-{run['id']}", on_click=queue.requeue, args=(conn, run["id"]))
+            st.button("改成自己投", key=f"manual-{run['id']}", on_click=queue.to_manual, args=(conn, run["id"]))
+
 if finished := queue.ended(conn):
     with st.expander("最近结束的"):
         for run in finished:
             left, right = st.columns([5, 1], vertical_alignment="center")
             left.markdown(f"{STATUS[run['status']]}　{name(run)}" + (f"  \n:gray[{plain(run['error'])}]" if run["error"] else ""))
-            if run["status"] in ("failed", "abandoned"):
+            if run["status"] == "abandoned":
                 right.button("重新排队", key=f"requeue-{run['id']}", on_click=queue.requeue, args=(conn, run["id"]))

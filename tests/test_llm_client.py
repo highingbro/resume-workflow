@@ -31,7 +31,7 @@ def call(monkeypatch, *answers):
     monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(client.time, "sleep", waits.append)
     try:
-        return client.chat_completion("s", "u"), waits
+        return client.chat("s", "u").text, waits
     except client.LLMCallError as exc:
         return exc, waits
 
@@ -65,7 +65,7 @@ def test_missing_key_fails_before_any_request(monkeypatch):
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     monkeypatch.setattr(requests, "post", lambda *a, **k: pytest.fail("没有 key 不该发请求"))
     with pytest.raises(client.LLMCallError):
-        client.chat_completion("s", "u")
+        client.chat("s", "u")
 
 
 def test_thinking_is_off_and_replies_are_not_capped(monkeypatch):

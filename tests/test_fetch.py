@@ -6,6 +6,7 @@ import json
 import pytest
 
 from workflow.jd import fetch as job_pages
+from workflow.jd.acquire import get_jd
 from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, JobRefusedForNow
 
 UUID = "0a1b2c3d-1111-2222-3333-444455556666"
@@ -93,24 +94,6 @@ def test_read_page_stops_on_removed_or_restricted(status, body, error):
         job_pages.read_page(status, "", [], [], body)
 
 
-@pytest.mark.parametrize("text, error", [
-    ("This opportunity is currently not available.", JobGone),
-    ("We're sorry, the job you are trying to apply for has been filled.", JobGone),
-    ("Sign in to continue", JobPageError),
-    ("Marketing Manager. " * 60, JobPageError),
-])
-def test_check_rejects_pages_without_the_jd(text, error):
-    with pytest.raises(error) as caught:
-        job_pages.check(JobPage("", text, "playwright"), "Data Engineer Intern (Summer 2027)")
-    assert caught.type is error
-
-
-def test_check_keeps_a_jd_that_only_mentions_closing():
-    text = "Data Engineer Intern. " + LONG * 2 + "The posting is open until the position is filled."
-    page = JobPage("", text, "playwright")
-    assert job_pages.check(page, "Data Engineer Intern (Summer 2027)") is page
-
-
 class FakeResponse:
     def __init__(self, status, data=None, headers=None):
         self.status_code, self._data, self.headers = status, data, headers or {}
@@ -130,7 +113,7 @@ WORKDAY = "https://acme.wd5.myworkdayjobs.com/Campus/job/Boston/Data-Intern_JR12
 def test_fetch_reports_restriction_removal_or_failure(monkeypatch, status, error):
     monkeypatch.setattr(job_pages.requests, "get", lambda *a, **k: FakeResponse(status))
     with pytest.raises(error) as caught:
-        job_pages.fetch(WORKDAY, "Data Intern")
+        get_jd(WORKDAY, "Data Intern")
     assert caught.type is error
 
 
@@ -140,7 +123,7 @@ def test_human_check_is_not_retried_and_the_server_group_rests(monkeypatch):
         429, headers={"Cf-Mitigated": "challenge"}))
     for company in "abcdefgh":                               # 同一组服务器上的不同公司
         with pytest.raises(JobRefusedForNow, match="人机验证"):
-            job_pages.fetch(WORKDAY.replace("acme", company), "Data Intern")
+            get_jd(WORKDAY.replace("acme", company), "Data Intern")
     assert len(calls) == job_pages.net.CHALLENGE_LIMIT       # 每个只请求一次，连续 5 次后不再请求
     assert not job_pages.net.resting(WORKDAY.replace("wd5", "wd1"))
 
@@ -151,21 +134,21 @@ def test_a_normal_reply_resets_the_challenge_count(monkeypatch):
     monkeypatch.setattr(job_pages.requests, "get", lambda *a, **k: replies.pop(0))
     while replies:
         with pytest.raises((JobRefusedForNow, JobGone)):
-            job_pages.fetch(WORKDAY, "Data Intern")
+            get_jd(WORKDAY, "Data Intern")
     assert not job_pages.net.resting(WORKDAY)
 
 
 def test_fetch_without_public_api_is_left_for_local_fetch(monkeypatch):
     monkeypatch.setattr(job_pages.requests, "get", lambda *a, **k: pytest.fail("认不出平台就不该发请求"))
     with pytest.raises(JobPageError) as caught:
-        job_pages.fetch("https://careers.acme.com/jobs/123456", "Data Intern")
+        get_jd("https://careers.acme.com/jobs/123456", "Data Intern")
     assert caught.type is JobPageError
 
 
 def test_fetch_returns_the_api_page(monkeypatch):
     data = {"jobPostingInfo": {"title": "Data Intern", "jobDescription": f"<p>Data Intern. {LONG}</p>"}}
     monkeypatch.setattr(job_pages.requests, "get", lambda *a, **k: FakeResponse(200, data))
-    assert job_pages.fetch(WORKDAY + "/apply", "Data Intern").method == "api"
+    assert get_jd(WORKDAY + "/apply", "Data Intern").method == "api"
 
 
 def test_tidy_removes_zero_width_characters():

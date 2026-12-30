@@ -55,7 +55,7 @@ for (const box of document.querySelectorAll('.sel')) {
   const filler = many ? Array.from({length: 160}, (_, i) => `Country ${i} +9${i}`) : [];
   const notice = (kind, text) => { spot.innerHTML = `<div class="select__menu"><div class="select__menu-notice select__menu-notice--${kind}">${text}</div></div>`; };
   const show = list => { spot.innerHTML = '<div class="select__menu">' + list.map(o => `<div role="option">${o}</div>`).join('') + '</div>';
-    if (!list.length && input.value) notice('no-options', 'No options');
+    if (!list.length) notice('no-options', 'No options');
     for (const o of spot.querySelectorAll('[role=option]')) o.onclick = () => { holder.querySelector('.select__single-value')?.remove();
       holder.insertAdjacentHTML('afterbegin', `<div class="select__single-value">${o.innerText}</div>`); input.value = ''; spot.innerHTML = ''; }; };
   input.onclick = () => { document.querySelectorAll('.spot').forEach(s => s.innerHTML = ''); show(search ? [] : many ? many.split('|').concat(filler) : options.split('|')); };

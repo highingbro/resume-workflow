@@ -22,15 +22,15 @@ import time
 from collections import Counter
 
 import psycopg
-from psycopg.types.json import Jsonb
 
-from workflow import config, db, discover, net, settings
+from workflow import config, db, net, pipeline, settings
 from workflow.jd import browser
 from workflow.jd.acquire import get_jd
 from workflow.jd.fetch import JobBlocked, JobGone, JobPage, JobPageError, JobRefusedForNow, api_url
 
 RANK_SECONDS = 300
 LOCK_KEY = 7_201_607        # 界面和 worker 可能同时启动补抓，只让一个跑
+BUSY = "另一个补抓正在运行"
 
 _PENDING = """
 select id, url, title, coalesce((features->'local_fetch'->>'attempts')::int, 0)
@@ -55,17 +55,17 @@ def record_failure(conn: psycopg.Connection, job_id: int, attempts: int, exc: Jo
 def run(conn: psycopg.Connection, deadline: float, limit: int | None = None) -> Counter:
     funnel: Counter = Counter()
     criteria = settings.load(conn)
-    discover.drop_old(conn, funnel)
+    pipeline.drop_old(conn, funnel)
     rows = conn.execute(_PENDING, (config.LOCAL_FETCH_ATTEMPTS, config.LOCAL_FETCH_GAP_HOURS, limit)).fetchall()
     funnel["pending"] = len(rows)
     tried = {job_id: attempts for job_id, _, _, attempts in rows}
 
     def store(target: browser.Target, result: JobPage | JobPageError, seconds: float = 0.0) -> None:
         if isinstance(result, JobPage):
-            discover.save_jd(conn, target.job_id, result)
+            pipeline.save_jd(conn, target.job_id, result)
             funnel[f"fetched_{result.method}"] += 1
         elif isinstance(result, JobGone):
-            discover.mark_gone(conn, target.job_id)
+            pipeline.mark_gone(conn, target.job_id)
             funnel["gone"] += 1
         else:
             record_failure(conn, target.job_id, tried[target.job_id] + 1, result)
@@ -90,10 +90,10 @@ def run(conn: psycopg.Connection, deadline: float, limit: int | None = None) -> 
         for_browser.append(target)
     if for_browser:
         funnel["left_for_next_run"] = browser.read_all(for_browser, store, deadline)
-    discover.apply_rules(conn, criteria, funnel)
+    pipeline.apply_rules(conn, criteria, funnel)
     errors: Counter = Counter()
     # 浏览器可能用完了时间，后面这几步另给几分钟
-    discover.rank_and_extract(conn, None, max(deadline, time.monotonic() + RANK_SECONDS), funnel, errors)
+    pipeline.rank_and_extract(conn, None, max(deadline, time.monotonic() + RANK_SECONDS), funnel, errors)
     return funnel + Counter({f"error_{k}": v for k, v in errors.items()})
 
 
@@ -109,7 +109,7 @@ def main(argv: list[str]) -> int:
     try:
         with db.connect(url, autocommit=True) as conn:
             if not conn.execute("select pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]:
-                print("另一个补抓正在运行")
+                print(BUSY)
                 return 0
             funnel = run(conn, time.monotonic() + args.minutes * 60, args.limit)
     except Exception as exc:  # noqa: BLE001  只打印类型：异常信息里可能有连接串的主机和用户名

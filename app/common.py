@@ -11,10 +11,13 @@ import sys
 import psycopg
 import streamlit as st
 
-from workflow import config, db
+from workflow import config, db, discover, fetch_pending
 from workflow.apply import queue
+from workflow.llm import usage
+from workflow.tools import backup
 
 FETCH_LOG = config.LOCAL_DIR / "fetch_pending.log"
+STALE_HOURS = 48                # 岗位发现每天一次；GitHub 的定时任务常晚几个小时
 PLATFORMS = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workday": "Workday", "other": "公司官网"}
 
 
@@ -70,7 +73,10 @@ def auto_fetch() -> None:
 
 def _fetch_result() -> str:
     try:
-        funnel = json.loads(FETCH_LOG.read_text(encoding="utf-8"))
+        log = FETCH_LOG.read_text(encoding="utf-8")
+        if fetch_pending.BUSY in log:
+            return "worker 正在补抓 JD，这里不重复运行"
+        funnel = json.loads(log)
     except (OSError, ValueError):
         return "补抓没有完成，详情见 local/fetch_pending.log"
     read = sum(n for key, n in funnel.items() if key.startswith("fetched_"))
@@ -91,17 +97,48 @@ def _fetch_status() -> None:
         st.rerun(scope="app")
 
 
+@st.cache_resource
+def weekly_backup() -> None:
+    """每次启动界面时看一下，满一周就备份一次。"""
+    backup.weekly(connection())
+
+
+def _llm_quota(conn: psycopg.Connection) -> None:
+    if not config.LLM_MODEL:
+        st.caption(":orange[没有设置 LLM_MODEL：不会给新岗位打分，也不写草稿]")
+        return
+    left = config.LLM_TOKEN_CAP - usage.used_tokens(conn, config.LLM_MODEL)
+    if left < config.LLM_TOKEN_MARGIN:
+        st.error("LLM 额度用完了：新岗位不再打分，也不写草稿。换模型要改 .env 和 GitHub 上的 LLM_MODEL")
+    else:
+        st.caption(f"LLM 额度：还剩约 {left / 10_000:.0f} 万 token")
+
+
+def _last_discovery(conn: psycopg.Connection) -> None:
+    last = conn.execute("select started_at, now() - started_at > make_interval(hours => %s), errors from discovery_runs "
+                        "order by started_at desc limit 1", (STALE_HOURS,)).fetchone()
+    if last is None:
+        st.caption("还没有运行过岗位发现")
+        return
+    started, stale, errors = last
+    st.caption(f"上次岗位发现：{started.astimezone():%m-%d %H:%M}")
+    if stale:
+        st.warning("岗位发现超过两天没有运行。去 GitHub 的 Actions 页面看看：仓库 60 天没有改动，定时任务会自动停用")
+    if any(key.startswith(discover.LISTINGS_FAILED) for key in errors):
+        st.caption(":orange[上次没读到汇总表，只读了各公司的招聘页]")
+
+
 def sidebar(conn: psycopg.Connection) -> None:
     kept, unread, local = conn.execute(
         "select count(*) filter (where status in ('new', 'scored')), "
         "count(*) filter (where status = 'new' and jd_hash is null), "
         "count(*) filter (where status = 'needs_local_fetch') from jobs where is_active").fetchone()
-    last = conn.execute("select max(started_at) from discovery_runs").fetchone()[0]
     process = _fetching().get("process")
     running = process is not None and process.poll() is None
     with st.sidebar:
         st.caption(":green[● worker 正在运行]" if queue.online(conn) else ":gray[○ worker 没有运行]")
         st.metric("保留的岗位", kept)
         st.caption(f"还没读 JD：{unread}　待本机补抓：{local}")
-        st.caption(f"上次岗位发现：{last.astimezone():%m-%d %H:%M}" if last else "还没有运行过岗位发现")
+        _last_discovery(conn)
+        _llm_quota(conn)
         st.fragment(_fetch_status, run_every=5 if running else None)()

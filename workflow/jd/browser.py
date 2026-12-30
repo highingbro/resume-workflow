@@ -83,7 +83,7 @@ def complete_text(text: str, page_text: str, title: str) -> str:
 
 
 def mentions_title(title: str, text: str) -> bool:
-    """和 fetch.mentions_role 一样要求职位名的大部分词都出现，但词形不同（一个是另一个的开头）也算。"""
+    """职位名的大部分词都要出现，免得把列表页、登录页存成 JD。词形不同（一个是另一个的开头）也算。"""
     core, found = set(role_core(title)), set(words(text))
 
     def present(word: str) -> bool:

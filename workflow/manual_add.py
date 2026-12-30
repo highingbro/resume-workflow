@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import psycopg
 
-from workflow import discover, settings
+from workflow import discover, pipeline, settings
 from workflow.jd import fetch
 from workflow.jd.acquire import get_jd
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
@@ -58,8 +58,7 @@ def add(conn: psycopg.Connection, url: str, company: str = "", title: str = "", 
 
     if job_id is None:
         posting = Posting("manual", platform_of(url), external_id(url), company, title, url)
-        row = discover._row(discover.Group(None, [posting]), settings.load(conn))
-        job_id = conn.execute(discover._INSERT, {**row, "status": "new", "reason": None}).fetchone()[0]
+        job_id = discover.add_posting(conn, posting, settings.load(conn))
     else:
         conn.execute("update jobs set sources = array(select distinct s from unnest(sources || '{manual}'::text[]) s order by 1), "
                      "is_active = true, filter_reason = null, "
@@ -70,18 +69,18 @@ def add(conn: psycopg.Connection, url: str, company: str = "", title: str = "", 
                      "where id = %s", (job_id,))
         return job_id, "已添加。这个网站没有公开接口，点「立即补抓 JD」用浏览器读，或者把 JD 正文粘贴进来"
     if page is not None:
-        discover.save_jd(conn, job_id, page)
+        pipeline.save_jd(conn, job_id, page)
     return job_id, _rank(conn, job_id)
 
 
 def _rank(conn: psycopg.Connection, job_id: int) -> str:
     funnel, errors, deadline = Counter(), Counter(), time.monotonic() + SECONDS
-    discover.apply_rules(conn, settings.load(conn), funnel)
+    pipeline.apply_rules(conn, settings.load(conn), funnel)
     rough.embed_new(conn, deadline, funnel)
     if not rough.score(conn, funnel):
         return "已添加，但经历库是空的，还不能打分"
-    if discover.can_extract():
-        discover.extract(conn, [job_id], None, deadline, funnel, errors)
+    if pipeline.can_extract():
+        pipeline.extract(conn, [job_id], None, deadline, funnel, errors)
     final.score(conn, funnel)
     score = conn.execute("select score from jobs where id = %s and status = 'scored'", (job_id,)).fetchone()
     return f"已添加，匹配分 {score[0] * 100:.0f}" if score else "已添加，但没有抽取到要求（额度用完或回复不合格），还没有匹配分"

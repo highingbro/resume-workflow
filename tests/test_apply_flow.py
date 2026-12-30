@@ -20,7 +20,7 @@ from workflow.apply.graph import build
 from workflow.apply.profile import Profile, save_custom
 from workflow.jd.fetch import JobGone, JobPageError
 from workflow.llm import client
-from workflow.tools import canary
+from workflow.tools import backup, canary
 
 PROFILE = """profile:
   first_name: Zebulon
@@ -57,7 +57,7 @@ CLASSES = {"T-shirt size": "ask_user", "Security level held": "sensitive", "Favo
 
 class FakeSite:
     """假的 Greenhouse 填表模块：记下填了什么。"""
-    SUBMIT_HOSTS = ("example.test",)
+    is_submission = staticmethod(lambda request: True)
 
     def __init__(self):
         self.form, self.status, self.present, self.filled, self.outcomes, self.changes = FORM, 200, True, {}, [Outcome("submitted")], []
@@ -478,7 +478,7 @@ def test_answers_follow_their_question_company_and_job(db_conn, graph, site, llm
     assert {q["field_id"] for q in run(db_conn, other)["pending_questions"]} == {"a", "b"}
 
 
-def test_recover_after_a_crash(db_conn, graph, site, llm, migrated_db):
+def test_recover_after_a_crash(db_conn, graph, site, llm, monkeypatch):
     _, filling = queue(db_conn, 1)
     to_review(db_conn, graph, filling)
     _, parsing = queue(db_conn, 2, company="Globex")
@@ -486,10 +486,10 @@ def test_recover_after_a_crash(db_conn, graph, site, llm, migrated_db):
     _, applied = queue(db_conn, 4, company="Umbrella")
     # 模拟进程被杀：直接停在节点中间
     site.outcomes = [KeyboardInterrupt(), KeyboardInterrupt()]
-    real_wait, site.wait = site.wait, None
+
     def crash(*a, **k):
         raise KeyboardInterrupt
-    nodes.base.wait_for_submission = crash
+    monkeypatch.setattr(nodes.base, "wait_for_submission", crash)
     send(db_conn, filling, "reviewed", {"action": "approve"})
     with pytest.raises(KeyboardInterrupt):
         worker.step(db_conn, graph)
@@ -507,6 +507,11 @@ def test_recover_after_a_crash(db_conn, graph, site, llm, migrated_db):
     t.close()
     worker.recover(db_conn, graph)
     assert run(db_conn, filling)["status"] == "submitted"
+    # 这时读不了 tracker：照样启动，问我点过没有
+    db_conn.execute("update apply_runs set status = 'running' where id = %s::uuid", (filling,))
+    monkeypatch.setattr(config, "TRACKER_DB_PATH", "")
+    worker.recover(db_conn, graph)
+    assert run(db_conn, filling)["status"] == "interrupted"
 
 
 def test_failed_run_can_be_queued_again(db_conn, graph, site, llm):
@@ -647,6 +652,22 @@ def test_heartbeat(db_conn):
     assert queue_ui.online(db_conn)
     db_conn.execute("update settings set updated_at = now() - interval '5 minutes'")
     assert not queue_ui.online(db_conn)
+
+
+def test_weekly_backup(db_conn, tmp_path, monkeypatch):
+    job_id = add_job(db_conn)
+    decide.decide(db_conn, job_id, "apply")
+    answers.save(db_conn, "T-shirt size", "M", company="Acme", company_norm="acme", scope="global", category="ask_user", source="user")
+    path = backup.weekly(db_conn)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["answers"][0]["answer_text"] == "M" and data["labels"][0]["url"] == "https://example.test/1" and data["experience_items"][0]["id"] == "F01"
+    assert backup.weekly(db_conn) is None                                    # 一周之内不重复
+    path.rename(path.with_name("2020-01-01.json"))
+    for n in range(2, 11):
+        (path.parent / f"2020-01-{n:02d}.json").write_text("{}")
+    assert backup.weekly(db_conn) and len(list(path.parent.iterdir())) == backup.KEEP
+    monkeypatch.setattr(backup, "folder", lambda: tmp_path / "tracker.db")    # 写不进去也不影响使用
+    assert backup.weekly(db_conn) is None
 
 
 def test_canary_searches_requests(tmp_path, monkeypatch):

@@ -165,7 +165,7 @@ def closes(page, after=0):
 
 
 def submit_and_wait(page, query, *, after=lambda note: None, marked=lambda: False, remind_after=60):
-    posts, notes = base.Posts(greenhouse.SUBMIT_HOSTS), []
+    posts, notes = base.Posts(greenhouse.is_submission), []
     posts.watch(page)
     opened(page, query)
     page.evaluate("() => document.querySelectorAll('[required]').forEach(e => { e.required = false })")
@@ -195,7 +195,7 @@ def test_sent_but_not_confirmed_is_never_called_not_submitted(page, query):
 def test_words_alone_mean_nothing_without_a_request(page, words):
     opened(page)
     page.evaluate("w => setTimeout(() => { document.body.innerText = w }, 300)", words)
-    outcome = base.wait_for_submission(page, base.Posts(greenhouse.SUBMIT_HOSTS), remind_after=60, marked=closes(page, 1), attention=lambda note: None,
+    outcome = base.wait_for_submission(page, base.Posts(greenhouse.is_submission), remind_after=60, marked=closes(page, 1), attention=lambda note: None,
                                        form_present=lambda: greenhouse.form_present(page))
     assert outcome.result == "not_submitted"
 
@@ -222,7 +222,7 @@ def test_which_requests_count():
             self.request, self.url, self.status = request, request.url, status
 
     def received(*statuses, url="https://boards.greenhouse.io/acme/jobs/1", method="POST"):
-        posts = base.Posts(greenhouse.SUBMIT_HOSTS)
+        posts = base.Posts(greenhouse.is_submission)
         for status in statuses:
             request = Request(url, method)
             posts._sent(request)
@@ -234,7 +234,7 @@ def test_which_requests_count():
     assert received(200, url="https://job-boards.greenhouse.io/acme/jobs/1") and received(200, url="https://job-boards.eu.greenhouse.io/acme/jobs/1")
     assert not received(200, url="https://c.spl.greenhouse.io/com.snowplowanalytics.snowplow/tp2")                  # 页面自己发的统计
     assert not received(200, method="GET") and not received(200, url="https://boards.greenhouse.io/cdn-cgi/x") and not received(200, url="https://s3.example/")
-    late = base.Posts(greenhouse.SUBMIT_HOSTS, seen=[(1.0, 200, "/x")], sent=[1.0])
+    late = base.Posts(greenhouse.is_submission, seen=[(1.0, 200, "/x")], sent=[1.0])
     assert not late.maybe_received(2.0) and late.statuses(2.0) == []               # 填表之前的请求不算
 
 
@@ -252,7 +252,7 @@ def test_rejected_by_the_platform(page):
 
 
 def test_marked_closed_or_waiting_long(page):
-    posts = base.Posts(greenhouse.SUBMIT_HOSTS)
+    posts = base.Posts(greenhouse.is_submission)
     opened(page)
     args = {"attention": lambda note: None, "form_present": lambda: True}
     assert base.wait_for_submission(page, posts, remind_after=60, marked=lambda: True, **args).result == "submitted"

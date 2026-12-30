@@ -49,7 +49,7 @@ UNREAD_BACKLOG = 300           # 没读的 JD 超过这么多时名次还会大�
 # ---------- Embedding（本机计算，不用百炼）----------
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 EMBED_DIM = 384
-EMBED_MAX_TOKENS = 512         # 模型单段输入上限，JD 切块不能超过
+# 模型单段输入上限是 512 token，JD 切块不能超过（rank/rough.py）
 
 # ---------- 岗位发现（§6、§8）----------
 TIME_BUDGET_MIN = 35           # 单次 discover 运行上限；Actions job 超时是 45

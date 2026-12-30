@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Frame, Page
+from playwright.sync_api import Frame, Page, Request
 
 GOTO_TIMEOUT_MS = 45_000
 
@@ -49,8 +49,11 @@ class Outcome:
 
 @dataclass
 class Posts:
-    """记下发往平台提交域名的 POST。只记时间、状态码和路径，不记内容。"""
-    hosts: tuple[str, ...]
+    """记下算作「提交」的请求。只记时间、状态码和路径，不记内容。
+
+    哪个请求算提交由各平台的填表模块判断：Greenhouse 看域名就够；Ashby 的所有请求都发往同一个地址，要看操作名。
+    """
+    is_submission: Callable[[Request], bool]
     seen: list[tuple[float, int, str]] = field(default_factory=list)
     sent: list[float] = field(default_factory=list)  # 发出的时间，包括还没有回应的
 
@@ -58,17 +61,12 @@ class Posts:
         page.on("request", self._sent)
         page.on("response", self._add)
 
-    def _ours(self, request) -> bool:
-        parts = urlsplit(request.url)
-        # cdn-cgi 是 Cloudflare 的检测请求，不是提交
-        return request.method == "POST" and (parts.hostname or "").endswith(self.hosts) and "/cdn-cgi/" not in parts.path
-
-    def _sent(self, request) -> None:
-        if self._ours(request):
+    def _sent(self, request: Request) -> None:
+        if self.is_submission(request):
             self.sent.append(time.monotonic())
 
     def _add(self, response) -> None:
-        if self._ours(response.request):
+        if self.is_submission(response.request):
             self.seen.append((time.monotonic(), response.status, urlsplit(response.url).path))
 
     def statuses(self, since: float) -> list[int]:

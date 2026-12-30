@@ -31,7 +31,6 @@ from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 import requests
 
 from workflow import net
-from workflow.dedupe.normalize import role_core, words
 from workflow.jd.clean import html_to_text
 
 TIMEOUT_SECONDS = 30
@@ -225,27 +224,3 @@ def read_page(status: int, title: str, scripts: list[str], areas: list[str], bod
     main = max(areas, key=len, default="")
     text = main if len(main) >= MIN_CHARS else body
     return JobPage(title.strip(), tidy(text), "playwright")
-
-
-def mentions_role(role: str, text: str) -> bool:
-    """职位名的大部分词都出现才算同一个职位，避免把列表页、登录页存成 JD。"""
-    core, found = set(role_core(role)), set(words(text))
-    return bool(core) and len(core & found) / len(core) >= 0.7
-
-
-def check(page: JobPage, role: str) -> JobPage:
-    if len(page.text) < MIN_CHARS * 3 and _GONE.search(page.text):
-        raise JobGone("职位已下线")
-    if len(page.text) < MIN_CHARS:
-        raise JobPageError("正文太短，可能要登录")
-    if not mentions_role(role, f"{page.title}\n{page.text}"):
-        raise JobPageError("页面内容和职位名对不上")
-    return page
-
-
-def fetch(url: str, role: str) -> JobPage:
-    """用公开接口取一个职位的 JD。抓不到抛 JobPageError（调用方标记待本地抓取），已下线抛 JobGone。"""
-    page = fetch_api(clean_job_url(url))
-    if page is None:
-        raise JobPageError("没有公开接口")
-    return check(page, role)

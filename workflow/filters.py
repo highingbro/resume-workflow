@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from workflow.settings import JobCriteria
-from workflow.sources.base import Posting
+from workflow.sources.base import Posting, is_internship
 
 META_PREFIX = "meta:"   # 第 1 阶段的原因都带这个前缀，每次运行可以按最新的求职条件重算
 
@@ -41,13 +41,12 @@ def degree_reason(degrees: list[str]) -> str | None:
 
 # ---------- 职位名 ----------
 
-_INTERN = re.compile(r"\b(intern|interns|internship|internships|co-?op)\b", re.I)
 _NOT_INTERN = re.compile(r"\b(new grads?|new graduates?|full[- ]time)\b", re.I)
 
 
 def title_reason(title: str) -> str | None:
     """写了 new grad 或 full-time、又没写实习的才过滤。汇总表本身是实习列表，没写 intern 也保留。"""
-    return "not_internship" if _NOT_INTERN.search(title) and not _INTERN.search(title) else None
+    return "not_internship" if _NOT_INTERN.search(title) and not is_internship(title) else None
 
 
 # ---------- 地点 ----------
@@ -137,7 +136,7 @@ def location_reason(locations: list[str]) -> str | None:
 _TERM = re.compile(r"\b(spring|summer|fall|autumn|winter)\s+(20\d\d)\b", re.I)
 
 
-def term_reason(terms: list[str], locations: list[str], criteria: JobCriteria) -> str | None:
+def listed_term_reason(terms: list[str], locations: list[str], criteria: JobCriteria) -> str | None:
     """Summer 2027 这类学期都保留；只限 remote 的学期要有 remote 地点；其他明确的学期过滤。
 
     terms 为空或 N/A 时保留；JD 正文里写的学期由规则硬过滤（第 4 阶段）再判断。
@@ -161,7 +160,7 @@ def meta_reason(posting: Posting, criteria: JobCriteria) -> str | None:
         category_reason(posting.category),
         degree_reason(posting.degrees),
         title_reason(posting.title),
-        term_reason(posting.terms, posting.locations, criteria),
+        listed_term_reason(posting.terms, posting.locations, criteria),
         location_reason(posting.locations) if criteria.us_only else None,
     ):
         if reason:

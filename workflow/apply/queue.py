@@ -15,7 +15,7 @@ from workflow.apply.profile import Profile
 
 HEARTBEAT_KEY = "worker_heartbeat"
 RETRY_FILL = {"action": "retry_fill"}
-ENDED = ("submitted", "abandoned", "blocked", "closed", "rejected", "failed")
+ENDED = ("submitted", "abandoned", "blocked", "closed", "rejected")      # 出错的（failed）要我处理，单独列出来
 
 _RUNS = """
 select r.id::text, r.job_id, r.status, r.attention, r.error, r.pending_questions, r.fill_started_at, r.user_marked_submitted_at, r.created_at,
@@ -105,6 +105,21 @@ def approve(conn: psycopg.Connection, run_id: str, edits: dict[str, str], preset
 
 def abandon(conn: psycopg.Connection, run_id: str) -> bool:
     return _send(conn, run_id, "waiting_review", "reviewed", {"action": "abandon"})
+
+
+def abandon_unanswered(conn: psycopg.Connection, run_id: str) -> bool:
+    """看到问题就不想投了：流程停在提问处，没有别的事要做，直接结束。"""
+    return conn.execute("update apply_runs set status = 'abandoned', pending_questions = null, attention = null "
+                        "where id = %s::uuid and status = 'waiting_answer'", (run_id,)).rowcount == 1
+
+
+def to_manual(conn: psycopg.Connection, run_id: str) -> None:
+    """自动填表一直出错的，改成自己投。"""
+    with conn.transaction():
+        row = conn.execute("update apply_runs set status = 'abandoned' where id = %s::uuid and status = 'failed' returning job_id",
+                           (run_id,)).fetchone()
+        if row:
+            conn.execute("update jobs set user_status = 'manual_todo', manual_reason = 'other' where id = %s", (row[0],))
 
 
 def answer(conn: psycopg.Connection, run_id: str, replies: dict[str, dict]) -> bool:

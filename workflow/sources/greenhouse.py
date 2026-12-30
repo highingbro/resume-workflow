@@ -5,24 +5,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from workflow import net
-from workflow.sources.base import Posting, is_internship
+from workflow.sources.base import BoardGone, Posting, is_internship, parse_time
 
 API = "https://boards-api.greenhouse.io/v1/boards"
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
-
-
-class BoardGone(Exception):
-    """这家公司的 board 不存在了（404）。"""
-
-
-def _time(value: str | None) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value) if value else None
-    except ValueError:
-        return None
 
 
 def list_jobs(board_token: str) -> list[dict]:
@@ -47,7 +34,7 @@ def to_postings(board_token: str, company: str, jobs: list[dict]) -> list[Postin
             title=title,
             url=job.get("absolute_url") or f"https://job-boards.greenhouse.io/{board_token}/jobs/{job['id']}",
             locations=[name] if (name := (job.get("location") or {}).get("name")) else [],
-            date_posted=_time(job.get("first_published")) or _time(job.get("updated_at")),
+            date_posted=parse_time(job.get("first_published")) or parse_time(job.get("updated_at")),
             # absolute_url 常是公司自己的网站，认不出接口，所以直接给出详情接口
             jd_endpoint=f"{API}/{board_token}/jobs/{job['id']}",
         ))

@@ -6,9 +6,9 @@
 3. 其他：按链接认平台、调接口；认不出或读不到就抛 JobPageError，调用方标记为待本地抓取。
 
 接口是按职位编号取的，返回的一定是这个岗位，所以只检查长度和「已关闭」字样，不比对职位名。
-tracker 的 check 会比对职位名，那是为了防止用浏览器抓网页时把列表页、登录页存成 JD；
+tracker 会比对职位名，那是为了防止用浏览器抓网页时把列表页、登录页存成 JD；
 2026-12-14 试跑中它把 5 份接口读到的 JD 判为对不上（如 Engineer 和 Engineering），所以这里不用。
-本机用浏览器补抓时仍用 fetch.check。
+本机用浏览器补抓时由 browser.py 比对。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def says_gone(text: str) -> bool:
 
 
 def check_api_page(page: JobPage) -> JobPage:
-    """fetch.check 去掉职位名比对。"""
+    """太短的、说已经关闭的不要。"""
     if len(page.text) < fetch.MIN_CHARS * 3 and says_gone(page.text):
         raise JobGone("职位已下线")
     if len(page.text) < fetch.MIN_CHARS:

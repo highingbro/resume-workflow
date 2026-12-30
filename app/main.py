@@ -26,5 +26,6 @@ page = st.navigation([st.Page("ranking.py", title="今日排名", default=True),
                       st.Page("experience.py", title="经历库"),
                       st.Page("library.py", title="答案库")])
 common.auto_fetch()
+common.weekly_backup()
 common.sidebar(conn)
 page.run()

@@ -1,9 +1,9 @@
-# 来源：application-tracker 的 tracker/llm_client.py（chat_completion），commit ecc67de。
+# 来源：application-tracker 的 tracker/llm_client.py（chat_completion，这里改名为 chat），commit ecc67de。
 # 改动：
 # - 重试次数用 config.MAX_RETRIES（1 次），tracker 默认是 3 次；
 # - key 在调用时才从环境变量读，不放进 config 模块；
 # - 新增 chat()：返回回复和 token 用量，可选 JSON 输出模式；默认关闭思考（config.LLM_THINKING）；
-#   LOG_LLM_REQUESTS=true 时把请求体存到 local/llm_requests/，供隐私检查（§14）。chat_completion 保留原接口。
+#   LOG_LLM_REQUESTS=true 时把请求体存到 local/llm_requests/，供隐私检查（§14）；重试前等多久和 net.get 共用。
 
 """调用大模型（DashScope 兼容接口）。只发送 JD 和开放题需要的内容，不发送个人资料。
 
@@ -22,10 +22,7 @@ from datetime import datetime
 
 import requests
 
-from workflow import config
-
-_BACKOFF_SECONDS = (1, 4, 16)
-_MAX_WAIT_SECONDS = 60  # 额度用完时服务端可能要求等几小时，不能真的等
+from workflow import config, net
 
 
 class LLMCallError(Exception):
@@ -43,14 +40,6 @@ class LLMReply:
     prompt_tokens: int
     completion_tokens: int
     latency_ms: int
-
-
-def _retry_delay(response: requests.Response | None, attempt: int) -> float:
-    try:
-        wanted = float(response.headers["Retry-After"])
-    except (AttributeError, KeyError, ValueError):
-        wanted = _BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS) - 1)]
-    return min(max(wanted, 0), _MAX_WAIT_SECONDS)
 
 
 def _log_request(body: dict) -> None:
@@ -104,10 +93,5 @@ def chat(system_prompt: str, user_content: str, *, json_mode: bool = False, mode
             if response.status_code != 429 and response.status_code < 500:
                 raise LLMCallError(problem, status)
         if attempt < config.MAX_RETRIES:
-            time.sleep(_retry_delay(response, attempt))
+            time.sleep(net.retry_delay(response))
     raise LLMCallError(f"重试 {config.MAX_RETRIES} 次后仍失败：{problem}", status)
-
-
-def chat_completion(system_prompt: str, user_content: str) -> str:
-    """单轮对话，返回回复文字（tracker 原来的接口）。"""
-    return chat(system_prompt, user_content).text

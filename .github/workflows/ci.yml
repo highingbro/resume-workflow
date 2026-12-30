@@ -17,6 +17,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:                                 # 分成两份同时跑
+          - {name: 不用浏览器的, tests: "not browser", browser: false}
+          - {name: 填表和读网页, tests: "browser", browser: true}      # 真的 Chromium，页面是虚构的，不联网
+    name: ${{ matrix.name }}
     env:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     services:
@@ -39,4 +46,6 @@ jobs:
       - run: pip install --require-hashes -r requirements-local.lock -r requirements-dev.lock
       # Supabase 自带这两个角色；建出来，迁移里收回权限的语句才会真的执行
       - run: psql "$TEST_DATABASE_URL" -c "create role anon nologin; create role authenticated nologin;"
-      - run: pytest -q -m "not browser"
+      - if: matrix.browser
+        run: playwright install --with-deps chromium
+      - run: pytest -q -m "${{ matrix.tests }}"

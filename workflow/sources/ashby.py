@@ -5,25 +5,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from urllib.parse import quote
 
 from workflow import net
-from workflow.sources.base import Posting, is_internship
+from workflow.sources.base import BoardGone, Posting, is_internship, parse_time
 
 API = "https://api.ashbyhq.com/posting-api/job-board"
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
-
-
-class BoardGone(Exception):
-    """这家公司的 board 不存在了（404）。"""
-
-
-def _time(value: str | None) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value) if value else None
-    except ValueError:
-        return None
 
 
 def list_jobs(board_name: str) -> list[dict]:
@@ -53,7 +41,7 @@ def to_postings(board_name: str, company: str, jobs: list[dict]) -> list[Posting
             title=title,
             url=job.get("jobUrl") or f"https://jobs.ashbyhq.com/{board_name}/{job['id']}",
             locations=[loc for loc in locations if loc],
-            date_posted=_time(job.get("publishedAt")),
+            date_posted=parse_time(job.get("publishedAt")),
             jd_html=job.get("descriptionHtml") or None,
         ))
     return postings

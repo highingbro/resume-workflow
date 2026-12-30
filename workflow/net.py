@@ -19,8 +19,8 @@ import requests
 from workflow import config
 
 TIMEOUT_SECONDS = 30
-_BACKOFF_SECONDS = (1, 4, 16)
-_MAX_WAIT_SECONDS = 60
+_BACKOFF_SECONDS = 1             # 只重试一次（config.MAX_RETRIES），等 1 秒
+_MAX_WAIT_SECONDS = 60           # 服务端可能要求等几小时，不能真的等
 CHALLENGE_LIMIT = 5
 REST_SECONDS = 1800
 
@@ -44,11 +44,12 @@ def _wait_for_host(host: str) -> None:
         _last_request[host] = time.monotonic()
 
 
-def _retry_delay(response: requests.Response | None, attempt: int) -> float:
+def retry_delay(response: requests.Response | None) -> float:
+    """重试前等几秒：优先听服务端的 Retry-After。LLM 调用也用它。"""
     try:
         wanted = float(response.headers["Retry-After"])
     except (AttributeError, KeyError, TypeError, ValueError):
-        wanted = _BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS) - 1)]
+        wanted = _BACKOFF_SECONDS
     return min(max(wanted, 0), _MAX_WAIT_SECONDS)
 
 
@@ -83,5 +84,5 @@ def get(url: str, **kwargs) -> requests.Response:
                 return response
             if attempt == config.MAX_RETRIES:
                 return response
-        time.sleep(_retry_delay(response, attempt))
+        time.sleep(retry_delay(response))
     raise AssertionError("unreachable")

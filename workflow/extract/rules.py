@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -46,6 +47,7 @@ def _pattern(name: str, aliases: list[str] | None) -> re.Pattern:
     return re.compile(rf"(?<!\w)(?:{'|'.join(options)})(?!\w)")
 
 
+@lru_cache                                          # 导入卡片时每个技能都要查一次词表，不用每次重读文件
 def load_taxonomy(path: Path | None = None) -> Taxonomy:
     data = yaml.safe_load(Path(path or config.TAXONOMY_PATH).read_text(encoding="utf-8"))
     return Taxonomy(

@@ -76,7 +76,14 @@ for run in runs:
     with st.form(f"answers-{run['id']}"):
         st.markdown(f"**{plain(run['company'])}**　[{plain(run['title'])}](<{run['url']}>)")
         given = {q["field_id"]: ask(run, q) for q in run["pending_questions"]}
-        if st.form_submit_button("提交回答", type="primary", key=f"send-{run['id']}"):
+        with st.container(horizontal=True):
+            sent = st.form_submit_button("提交回答", type="primary", key=f"send-{run['id']}")
+            dropped = st.form_submit_button("放弃这份申请", key=f"drop-{run['id']}")
+        if dropped:
+            queue.abandon_unanswered(conn, run["id"])
+            st.session_state["answered"] = "已放弃。改主意的话，可以在「审核队列」的「最近结束的」里重新排队"
+            st.rerun()
+        if sent:
             if error := send(run, given):
                 st.error(error)
             else:

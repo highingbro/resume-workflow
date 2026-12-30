@@ -243,7 +243,7 @@ def jd_terms(text: str) -> set[str]:
     return terms
 
 
-def term_reason(text: str, locations: list[str], criteria: JobCriteria, title: str = "") -> str | None:
+def jd_term_reason(text: str, locations: list[str], criteria: JobCriteria, title: str = "") -> str | None:
     """职位名也算：实测有 JD 正文还写着 Summer 2026，职位名已改成 Summer 2027。"""
     found = jd_terms(f"{title}\n{text}")
     if not found:
@@ -273,7 +273,7 @@ def check(text: str, listing_terms: list[str], locations: list[str], criteria: J
         grad_reason,
         degree_reason(text, title),
         year_level_reason(text, title),
-        None if known_terms else term_reason(text, locations, criteria, title),   # 汇总表给了学期就以它为准
+        None if known_terms else jd_term_reason(text, locations, criteria, title),   # 汇总表给了学期就以它为准
     ):
         if reason:
             return RuleResult(reason)

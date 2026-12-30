@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 
 from dotenv import load_dotenv
 
@@ -34,6 +34,7 @@ from workflow.apply.nodes import FILLERS, Nodes, SubmissionUnclear, initial_stat
 from workflow.apply.profile import ProfileError  # noqa: E402
 from workflow.apply.queue import HEARTBEAT_KEY, RETRY_FILL  # noqa: E402
 from workflow.llm import client, usage  # noqa: E402
+from workflow.tools import backup  # noqa: E402
 
 LOCK_KEY = 7_201_608                    # 只允许一个 worker：两个会同时打开申请页
 
@@ -127,7 +128,7 @@ def step(conn: psycopg.Connection, graph) -> bool:
     if claimed is None:
         return False
     run_id, job_id, previous, resume_value = claimed
-    platform, url, name = conn.execute("select platform, coalesce(apply_url, url), company || ' - ' || title from jobs where id = %s",
+    platform, url, name = conn.execute("select platform, url, company || ' - ' || title from jobs where id = %s",
                                        (job_id,)).fetchone()
     say(f"处理：{name}")
     if previous == "queued":
@@ -158,7 +159,11 @@ def recover(conn: psycopg.Connection, graph) -> None:
             conn.execute("update apply_runs set status = 'queued' where id = %s::uuid", (run_id,))
         elif "fill" in snapshot.next:
             url, company, title = conn.execute("select url, company, title from jobs where id = %s", (job_id,)).fetchone()
-            if tracker_bridge.Applied.load(config.TRACKER_DB_PATH).has(url, company, title):
+            try:
+                registered = tracker_bridge.Applied.load(config.TRACKER_DB_PATH).has(url, company, title)
+            except tracker_bridge.TrackerUnavailable:
+                registered = False                           # 读不到就查不了，照样问我点过没有，不能让 worker 启动不了
+            if registered:
                 write_back(conn, run_id, {**snapshot.values, "status": "submitted"})
             else:
                 conn.execute("update apply_runs set status = 'interrupted', attention = null where id = %s::uuid", (run_id,))
@@ -235,10 +240,13 @@ def main() -> int:
             print("已经有一个 worker 在运行")
             return 1
         beat(conn)
-        threading.Thread(target=_keep_beating, args=(stop,), daemon=True).start()
+        beating = threading.Thread(target=_keep_beating, args=(stop,), daemon=True)
+        beating.start()
         graph = build(Nodes(conn), PostgresSaver(saved))
-        with open(config.LOCAL_DIR / "fetch_pending.log", "w", encoding="utf-8") as log:
+        with open(config.LOCAL_DIR / "fetch_pending_worker.log", "w", encoding="utf-8") as log:      # 界面启动的写另一个文件
             subprocess.Popen([sys.executable, "-m", "workflow.fetch_pending"], cwd=config.BASE_DIR, stdout=log, stderr=subprocess.STDOUT)
+        if path := backup.weekly(conn):
+            say(f"已把答案库、标注和经历库备份到 {path}")
         say("worker 已启动，按 Ctrl+C 停止")
         try:
             recover(conn, graph)
@@ -259,6 +267,7 @@ def main() -> int:
             return 1
         finally:
             stop.set()
+            beating.join(timeout=5)                          # 等它停下再删，不然它可能刚好又写一次，界面还以为在运行
             if not conn.broken:
                 conn.execute("delete from settings where key = %s", (HEARTBEAT_KEY,))
     return 0

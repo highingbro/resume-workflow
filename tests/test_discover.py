@@ -1,12 +1,14 @@
 """discover 的 0–3 阶段（§6、§8）。来源数据和求职条件都是虚构的，不联网；整次运行以 discover_role 身份执行。"""
 
+import contextlib
 import time
 from collections import Counter
 
 import numpy as np
 import pytest
+import requests
 
-from workflow import config, discover, settings
+from workflow import config, discover, pipeline, settings
 from workflow.extract import hard
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
 from workflow.settings import JobCriteria
@@ -45,7 +47,7 @@ def world(monkeypatch):
     }
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     monkeypatch.setattr(simplify, "download", lambda: (list(state["listings"]), 0))
-    monkeypatch.setattr(discover.rough.embed, "embed", lambda texts: np.ones((len(texts), 384)) / 384 ** 0.5)   # 不下载模型
+    monkeypatch.setattr(pipeline.rough.embed, "embed", lambda texts: np.ones((len(texts), 384)) / 384 ** 0.5)   # 不下载模型
     monkeypatch.setattr(greenhouse, "postings", lambda token, company: list(state["board"]))
     monkeypatch.setattr(ashby, "postings", lambda token, company: [])
 
@@ -121,6 +123,36 @@ def test_closed_listing_marks_job_inactive(aconn, world):
     assert jobs(aconn)["Data Intern 1"][2] is False
 
 
+@pytest.mark.parametrize("problem, code", [(requests.ConnectionError(), 0), (simplify.ListingsFormatChanged("x"), 1)])
+def test_boards_are_still_read_without_the_listings(aconn, world, monkeypatch, problem, code):
+    """汇总表读不到：公司接口照常读；只有汇总表才有的学期不会被清空，过滤掉的也不会跑回来。"""
+    run_as_discover(aconn)
+    world["board"] += [Posting(source="greenhouse", platform="greenhouse", external_id="1002", company="Acme", title="Data Intern 2",
+                               url="https://acme.com/careers?gh_jid=1002"),
+                       Posting(source="greenhouse", platform="greenhouse", external_id="1009", company="Acme", title="Fresh Intern",
+                               url="https://acme.com/careers?gh_jid=1009")]
+
+    def broken():
+        raise problem
+    monkeypatch.setattr(simplify, "download", broken)
+    funnel, errors = run_as_discover(aconn)
+    got = jobs(aconn)
+    assert errors[f"listings_{type(problem).__name__}"] == 1 and got["Fresh Intern"][:3] == ("new", None, True)
+    assert got["Data Intern 2"][:2] == ("filtered_out", "meta:term")
+    assert aconn.execute("select terms from jobs where title = 'Data Intern 2'").fetchone()[0] == ["Summer 2026"]
+    monkeypatch.setattr(discover.db, "connect", lambda *a, **k: contextlib.nullcontext(None))
+    monkeypatch.setattr(discover, "run", lambda conn, deadline: (funnel, errors))
+    assert discover.main() == code                                          # 格式变了要改代码：让 Actions 显示失败
+
+
+def test_closed_listing_does_not_touch_a_similar_job(aconn, world):
+    """下线的旧岗位只按编号或链接找：同一家公司名字一样的新岗位不受影响。"""
+    run_as_discover(aconn)
+    world["listings"], world["board"] = [listing(9, title="Data Intern 1", active=False)], []      # 新岗位这次没出现在列表里
+    run_as_discover(aconn)
+    assert jobs(aconn)["Data Intern 1"][:3] == ("new", None, True)
+
+
 def test_time_budget_leaves_work_for_next_run(aconn, world):
     funnel, _ = run_as_discover(aconn, deadline=time.monotonic() - 1)
     assert funnel["3_left_for_next_run"] == funnel["3_pending"] == 3
@@ -188,7 +220,7 @@ def llm(monkeypatch, one_card):
     """假的 LLM：按队列返回；记下被问了哪些职位。"""
     state = {"answers": [], "asked": []}
     monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
-    monkeypatch.setattr(discover.config, "LLM_MODEL", "fake-model")
+    monkeypatch.setattr(config, "LLM_MODEL", "fake-model")
 
     def chat(system, user, **kwargs):
         state["asked"].append(user.splitlines()[0])
@@ -221,8 +253,10 @@ def test_bad_replies_mark_extraction_failed(aconn, world, llm):
     assert aconn.execute("select count(*), bool_or(ok) from llm_usage").fetchone() == (2, False)
 
 
-def test_rejected_key_stops_the_llm_step(aconn, world, llm):
+def test_rejected_key_stops_the_llm_step(aconn, world, llm, monkeypatch):
     world["listings"].append(listing(6, title="Data Intern 6"))
+    monkeypatch.setattr(discover, "get_jd", lambda url, title, jd_html=None, jd_endpoint=None: JobPage(      # 两份内容不同的 JD
+        title, f"{title}\nRequirements\nTeam {title}. {LONG}", "api"))
     llm["answers"] = [client.LLMCallError("HTTP 403 free tier exhausted", 403)]
     funnel, errors = run_as_discover(aconn)
     assert funnel["6_stopped_rejected"] == 1 and errors["llm_http_403"] == 1
@@ -232,13 +266,13 @@ def test_rejected_key_stops_the_llm_step(aconn, world, llm):
 def test_quota_guard_stops_before_calling(aconn, world, llm):
     aconn.execute("insert into llm_usage (step, model, prompt_tokens, completion_tokens, ok) "
                   "values ('extract', 'fake-model', %s, 0, true)",
-                  (discover.config.LLM_TOKEN_CAP - discover.config.LLM_TOKEN_MARGIN + 1,))
+                  (config.LLM_TOKEN_CAP - config.LLM_TOKEN_MARGIN + 1,))
     funnel, _ = run_as_discover(aconn)
     assert funnel["6_stopped_quota"] == 1 and llm["asked"] == []
 
 
 def test_no_model_configured_means_no_llm_calls(aconn, world, llm, monkeypatch):
-    monkeypatch.setattr(discover.config, "LLM_MODEL", "")
+    monkeypatch.setattr(config, "LLM_MODEL", "")
     funnel, _ = run_as_discover(aconn)
     assert funnel["6_skipped_no_key_or_model"] == 1 and llm["asked"] == []
 
@@ -248,11 +282,11 @@ def test_only_the_top_ranked_jobs_are_extracted(aconn, world, llm, monkeypatch):
     world["listings"].append(listing(6, title="Data Intern 6"))
     monkeypatch.setattr(discover, "get_jd", lambda url, title, jd_html=None, jd_endpoint=None: JobPage(
         title, f"{title}\nRequirements\n{'Python and SQL' if title.endswith('1') else 'Python, Rust and Kotlin'}. {LONG}", "api"))
-    monkeypatch.setattr(discover.config, "LLM_TOP_K", 1)
+    monkeypatch.setattr(config, "LLM_TOP_K", 1)
     run_as_discover(aconn)
     run_as_discover(aconn)
     assert llm["asked"] == ["Job title: Data Intern 1"]
-    monkeypatch.setattr(discover.config, "LLM_MODEL", "another-model")
+    monkeypatch.setattr(config, "LLM_MODEL", "another-model")
     run_as_discover(aconn)
     assert len(llm["asked"]) == 1                            # 换模型不重抽
     aconn.execute("update jobs set user_status = 'skip' where title = 'Data Intern 1'")
@@ -263,7 +297,7 @@ def test_only_the_top_ranked_jobs_are_extracted(aconn, world, llm, monkeypatch):
 def test_without_cards_nothing_is_ranked_or_extracted(aconn, world, monkeypatch):
     monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-key")
     monkeypatch.setattr(client, "chat", lambda *a, **k: pytest.fail("不该调用 LLM"))
-    monkeypatch.setattr(discover.rough.embed, "embed", lambda texts: np.ones((len(texts), 384)))
+    monkeypatch.setattr(pipeline.rough.embed, "embed", lambda texts: np.ones((len(texts), 384)))
     funnel, _ = run_as_discover(aconn)
     assert funnel["5_skipped_no_cards"] == 1
 
@@ -271,7 +305,7 @@ def test_without_cards_nothing_is_ranked_or_extracted(aconn, world, monkeypatch)
 def test_ranking_still_works_when_the_model_cannot_load(aconn, world, llm, monkeypatch):
     def broken(texts):
         raise OSError("download failed")
-    monkeypatch.setattr(discover.rough.embed, "embed", broken)
+    monkeypatch.setattr(pipeline.rough.embed, "embed", broken)
     funnel, errors = run_as_discover(aconn)
     assert errors["embed_OSError"] == 1 and funnel["6_extracted"] == 1
 

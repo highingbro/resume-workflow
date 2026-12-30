@@ -197,12 +197,12 @@ def test_manual_list_drafts_and_registration(pages, db_conn, llm, monkeypatch): 
     app = pages("manual.py")
     assert "自动填表被拦截" in text(app) and "worker 会自动写" in text(app)
     app.text_area(key=f"question-{job_id}").set_value("Describe a  project")
-    app.button(key=f"write-{job_id}").click().run()
-    assert not app.exception and app.main.code[0].value == "I built it."
+    app.button(key=f"find-{job_id}").click().run()
+    assert not app.exception and "I built it." in [c.value for c in app.main.code]
     assert db_conn.execute("select distinct question, job_id, run_id from drafts").fetchall() == [("Describe a project", job_id, None)]
     llm.down = True
     app.text_area(key=f"question-{job_id}").set_value("Another one")
-    app.button(key=f"write-{job_id}").click().run()
+    app.button(key=f"find-{job_id}").click().run()
     assert not app.exception and "没能写草稿" in app.error[0].value and app.text_area(key=f"question-{job_id}").value == "Another one"
     app.button(key=f"register-job-{job_id}").click().run()
     assert not app.exception and db_conn.execute("select tracker_sync from jobs").fetchone()[0] == "pending"
@@ -210,7 +210,83 @@ def test_manual_list_drafts_and_registration(pages, db_conn, llm, monkeypatch): 
     assert any("草稿引用过 1 次" in e.label for e in app.expander)
 
 
+def test_manual_list_reuses_and_saves_answers(pages, db_conn, llm):                          # noqa: F811
+    """贴进来的题目先找以前的回答；改好的文字存起来，下一个岗位直接用；带个人资料的只存本机。"""
+    first, _ = queue(db_conn, 1, platform="workday", user_status="manual_todo")
+    second, _ = queue(db_conn, 2, platform="workday", user_status="manual_todo", company="Globex")
+    db_conn.execute("delete from apply_runs")
+
+    def find(job_id, question):
+        app = pages("manual.py")
+        app.text_area(key=f"question-{job_id}").set_value(question)
+        app.button(key=f"find-{job_id}").click().run()
+        assert not app.exception
+        return app
+
+    def save(app, text):
+        key = next(b.key for b in app.button if b.key.startswith("save-"))
+        app.text_area(key=key.replace("save-", "text-")).set_value(text)
+        app.button(key=key).click().run()
+        assert not app.exception
+
+    app = find(first, "Describe a project")                                                   # 没答过：写草稿
+    assert "zebulon.quark@example.test" in [c.value for c in app.main.code] and "Zeta Robotics" in [c.value for c in app.main.code]
+    save(app, "I built a robot.")
+    assert db_conn.execute("select answer_text, scope, source from answers").fetchall() == [("I built a robot.", "global", "user")]
+
+    llm.calls.clear()
+    app = find(second, "Describe a project?")                                                 # 答过一样的：直接显示
+    assert "以前答过一样的题" in text(app) and "I built a robot." in [c.value for c in app.main.code] and llm.calls == []
+    app.button(key=f"write-{second}").click().run()                                           # 不合适，还是写一篇
+    assert not app.exception and llm.calls and db_conn.execute("select count(*) from drafts where job_id = %s", (second,)).fetchone()[0]
+
+    app = find(first, "Describe one project")                                                 # 只是相似：给我看，不直接用
+    assert "相似的题" in text(app) and "I built a robot." in [c.value for c in app.main.code]
+
+    db_conn.execute("truncate answers")
+    save(pages("manual.py"), "Mail zebulon.quark@example.test")
+    assert db_conn.execute("select count(*) from answers").fetchone()[0] == 0 and "zebulon.quark@example.test" in str(Profile.load().data["preset"]["custom"])
+
+
+def test_give_up_unanswered_and_failed_applications(pages, db_conn, graph, site):              # noqa: F811
+    job_id, run_id = queue(db_conn)
+    worker.step(db_conn, graph)
+    app = pages("questions.py")
+    app.button(key=f"drop-{run_id}").click().run()
+    assert not app.exception and run(db_conn, run_id)["status"] == "abandoned" and not worker.step(db_conn, graph)
+
+    # 出错的一直显示，不会被后来结束的挤掉；可以重试，也可以改成自己投
+    db_conn.execute("update apply_runs set status = 'failed', error = 'TimeoutError' where id = %s::uuid", (run_id,))
+    for n in range(2, 14):
+        queue(db_conn, n, company=f"Company {n}")
+    db_conn.execute("update apply_runs set status = 'closed', claimed_at = now() where id <> %s::uuid", (run_id,))
+    app = pages("review.py")
+    assert "出错的" in [s.value for s in app.subheader] and "TimeoutError" in text(app)
+    app.button(key=f"manual-{run_id}").click().run()
+    assert not app.exception and run(db_conn, run_id)["status"] == "abandoned"
+    assert db_conn.execute("select user_status, manual_reason from jobs where id = %s", (job_id,)).fetchone() == ("manual_todo", "other")
+
+
+def test_sidebar_warnings(pages, db_conn, monkeypatch):
+    def side(app):
+        return "\n".join(e.value for e in [*app.sidebar.caption, *app.sidebar.warning, *app.sidebar.error])
+    monkeypatch.setattr(config, "LLM_MODEL", "m")
+    db_conn.execute("truncate discovery_runs, llm_usage restart identity cascade")
+    db_conn.execute("insert into discovery_runs (started_at, errors) values (now() - interval '3 days', '{\"listings_ConnectionError\": 1}')")
+    db_conn.execute("insert into llm_usage (step, model, prompt_tokens, completion_tokens, ok) values ('draft', 'm', 300000, 0, true)")
+    shown = side(pages("library.py"))
+    assert "超过两天没有运行" in shown and "没读到汇总表" in shown and "还剩约 70 万" in shown
+    db_conn.execute("insert into discovery_runs default values")
+    db_conn.execute("insert into llm_usage (step, model, prompt_tokens, completion_tokens, ok) values ('draft', 'm', 699000, 0, true)")
+    shown = side(pages("library.py"))
+    assert "超过两天" not in shown and "汇总表" not in shown and "额度用完了" in shown
+    monkeypatch.setattr(config, "LLM_MODEL", "")
+    assert "没有设置 LLM_MODEL" in side(pages("library.py"))
+    db_conn.execute("truncate discovery_runs restart identity cascade")
+
+
 def test_missing_profile_is_explained(pages, db_conn, monkeypatch, tmp_path):                # noqa: F811
     monkeypatch.setattr(config, "PROFILE_PATH", tmp_path / "none.yaml")
     app = pages("review.py")
     assert "none.yaml" in app.error[0].value
+    assert "读不了 local/profile.yaml" in text(pages("manual.py"))

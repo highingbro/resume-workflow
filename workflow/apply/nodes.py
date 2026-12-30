@@ -306,7 +306,7 @@ class Nodes:
         self.conn.execute("update apply_runs set fill_started_at = now(), attention = null, user_marked_submitted_at = null where id = %s::uuid",
                           (state["run_id"],))
         with open_browser(headless=not self.show_browser) as page:
-            posts = base.Posts(filler.SUBMIT_HOSTS)
+            posts = base.Posts(filler.is_submission)
             posts.watch(page)
             status, frame = filler.open_form(page, state["apply_url"])
             if (reason := base.blocked_reason(page, status)) or frame is None:

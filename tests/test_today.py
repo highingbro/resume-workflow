@@ -7,7 +7,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from workflow import config, decide, discover, label, manual_add, settings
+from workflow import config, decide, discover, pipeline, label, manual_add, settings
 from workflow.jd.fetch import JobGone, JobPage, JobPageError
 from workflow.llm import client
 from workflow.rank import direction, final
@@ -127,10 +127,10 @@ def test_extraction_respects_company_limit_and_backlog(db_conn, monkeypatch):
     args = (None, time.monotonic() + 60, Counter(), Counter())
     monkeypatch.setattr(config, "UNREAD_BACKLOG", -1)                       # 还有很多没读：只抽要显示的
     monkeypatch.setattr(config, "DISPLAY_TOP_N", 1)
-    discover.extract_top(db_conn, *args)
+    pipeline.extract_top(db_conn, *args)
     assert asked == ["Job title: J1"]
     monkeypatch.setattr(config, "UNREAD_BACKLOG", 300)
-    discover.extract_top(db_conn, *args)
+    pipeline.extract_top(db_conn, *args)
     assert asked == ["Job title: J1", "Job title: J9"]                      # Acme：一个要投 + J1，满了
 
 
@@ -140,7 +140,7 @@ def test_newer_jobs_are_extracted_first(db_conn, monkeypatch):
     old, _, best = add_job(db_conn, 1, days=90), add_job(db_conn, 2, days=1), add_job(db_conn, 3, days=90_000)
     db_conn.execute("update jobs set rough_score = 0.6 where id = %s", (old,))
     db_conn.execute("update jobs set rough_score = 0.9 where id = %s", (best,))
-    discover.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
+    pipeline.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
     assert asked == ["Job title: J3", "Job title: J2", "Job title: J1"]
 
 
@@ -151,7 +151,7 @@ def test_preferred_directions_are_extracted_and_ranked_first(db_conn, monkeypatc
     for job_id, title in zip(ids, ["Machine Learning Intern", "Office Intern", "Applied AI Engineer Intern"]):
         db_conn.execute("update jobs set title = %s, rough_score = 0.5 where id = %s", (title, job_id))
     db_conn.execute("update jobs set rough_score = 0.6 where id = %s", (ids[1],))      # 猜不出方向的按最低的权重算
-    discover.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
+    pipeline.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
     assert asked == [f"Job title: {t}" for t in ("Applied AI Engineer Intern", "Office Intern", "Machine Learning Intern")]
     final.score(db_conn, Counter())
     before, features = job(db_conn, ids[0], "score, features")
@@ -188,7 +188,7 @@ def test_jobs_older_than_the_limit_are_dropped(db_conn):
     decide.decide(db_conn, ids[4], "apply")
     db_conn.execute("update jobs set date_posted = null where id = %s", (ids[5],))      # 没有日期：按第一次看到的时间
     funnel = Counter()
-    discover.drop_old(db_conn, funnel)
+    pipeline.drop_old(db_conn, funnel)
     assert [job(db_conn, i, "filter_reason")[0] for i in ids] == [None, "meta:too_old", "meta:too_old", None, None, None]
     assert funnel["1_filtered_too_old"] == 2
 
@@ -352,7 +352,7 @@ def test_manual_job_without_requirements_is_extracted_first_next_time(db_conn, m
     db_conn.execute("update jobs set rough_score = 0.99 where id <> %s", (job_id,))
     asked = fake_llm(monkeypatch)
     monkeypatch.setattr(config, "LLM_TOP_K", 1)
-    discover.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
+    pipeline.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
     assert asked == ["Job title: Data Intern"]
 
 
@@ -399,6 +399,6 @@ def test_scored_jobs_are_rechecked_when_rules_change(db_conn):
     final.score(db_conn, Counter())
     db_conn.execute("update jd_documents set sections = %s where jd_hash = 'h1'",
                     (Jsonb([{"heading": "", "kind": "keep", "text": "Currently pursuing a PhD is required. PhD students only."}]),))
-    discover.apply_rules(db_conn, CRITERIA, Counter())
+    pipeline.apply_rules(db_conn, CRITERIA, Counter())
     assert job(db_conn, a, "status, filter_reason") == ("filtered_out", "rule:phd_only")
     assert job(db_conn, b, "status")[0] == "scored"

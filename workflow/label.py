@@ -13,7 +13,7 @@ from collections import Counter
 import psycopg
 from psycopg.rows import dict_row
 
-from workflow import config, discover, tracker_bridge
+from workflow import config, pipeline, tracker_bridge
 from workflow.rank import final
 
 SECONDS = 180
@@ -51,10 +51,10 @@ def upcoming(conn: psycopg.Connection, applied: tracker_bridge.Applied | None) -
 
 def prepare(conn: psycopg.Connection, job_ids: list[int]) -> str | None:
     """给这几个岗位补做抽取和打分。有没准备好的就返回原因，给用户看；回复不合格的已经离开抽样范围，不算。"""
-    if not discover.can_extract():
+    if not pipeline.can_extract():
         return "没有设 DASHSCOPE_API_KEY 或 LLM_MODEL，不能抽取 JD 的要求"
     funnel, errors = Counter(), Counter()
-    discover.extract(conn, job_ids, None, time.monotonic() + SECONDS, funnel, errors)
+    pipeline.extract(conn, job_ids, None, time.monotonic() + SECONDS, funnel, errors)
     final.score(conn, funnel, job_ids)
     left = conn.execute("select count(*) from jobs where id = any(%s) and status = 'new'", (job_ids,)).fetchone()[0]
     if not left:
