@@ -240,11 +240,19 @@ def test_unsupported_sentences_are_caught(text, problem):
 @pytest.mark.parametrize("text, only_job", [
     ("I have 3 years of experience with Spark. [J7]", "3, Spark"), ("My background is in Spark. [F12][J7]", "Spark"),
     ("The role asks for 3 years of Spark. [J7]", None), ("I built it in Python, and the role uses Spark. [F12][J7]", "Spark"),
-    ("I built it in Python over 40 PDFs. [F12]", None)])
+    ("I built it in Python over 40 PDFs. [F12]", None), ("The role uses Spark, which is the work I have been doing. [J7]", "Spark"),
+    # 没有说自己会：想做、想学、还没用过，都不用经历来证明
+    ("I want this role because the team builds on Spark. [J7]", None), ("I'm interested in Spark and want to learn it. [J7]", None),
+    ("I have not yet worked with Spark, but I want to. [J7]", None), ("The role asks for Spark, and my interest is in ranking. [J7][J3]", None)])
 def test_job_requirements_are_not_my_experience(text, only_job):
     sources = drafting.Sources("Acme", SOURCES.texts | {"J7": "You have 3+ years of experience with Spark."})
     errors = [e["problem"] for e in drafting.check(text, sources, 500).errors]
     assert errors == ([f"said about the applicant but only in the job description: {only_job}"] if only_job else [])
+
+
+def test_ordinary_words_and_the_job_title_are_not_names():
+    assert drafting.check("I built an AI tool in Python over 40 PDFs. [F12]", SOURCES, 500).passed
+    assert drafting.check("The Data Intern work on ranking quality fits. [J3]", SOURCES, 500).passed          # 职位名
 
 
 def test_company_introduction_comes_first():

@@ -20,6 +20,7 @@ from workflow.extract.rules import find, load_taxonomy
 from workflow.jd import clean
 from workflow.llm import client, usage
 from workflow.rag import search
+from workflow.rag.cards import Card
 
 GENERIC_QUESTIONS = ("Why are you interested in this role?", "Why do you want to work at this company?")
 _DEFAULT_LIMIT = 1200                      # 表单没写字数限制时用，单位是字符
@@ -27,7 +28,12 @@ _CITE = re.compile(r"\[([A-Z]\d{1,3}(?:\s*,\s*[A-Z]\d{1,3})*)\]")
 _SENTENCE = re.compile(r"\S.*?(?:[.!?][\"')]*(?=\s|$|\[)(?:\s*\[[^\]]*\])*|\n|$)", re.S)
 _ABBREVIATION = re.compile(r"\b(e\.g|i\.e|etc|vs|inc|u\.s|dr|mr|ms)\.$", re.I)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*%?")
-_ABOUT_ME = re.compile(r"\bI\b(?!\.)|\b(?i:me|my|mine|myself)\b")
+# 说自己会、自己做过。「我想做这个岗位，因为团队用 Snowflake」「我还没用过 Power BI」不算，不用经历来证明
+_CLAIM = re.compile(r"\bI(?:'ve| have| had| can| know|(?: \w+ly)? (?:built|used|developed|worked|designed|implemented|created|wrote|led|trained|automated)"
+                    r"| am (?:\w+ly )?(?:fluent|proficient|experienced|skilled|familiar|comfortable|strong|versed))\b"
+                    r"|\b[Mm]y (?:\w+ )?(?:experience|background|skills?|knowledge|expertise|work|projects?)\b")
+_NO_CLAIM = re.compile(r"\b(not yet|have not|haven't|have never|do not have|don't have)\b", re.I)
+_NOT_NAMES = {"ai", "it"}                  # 大写但不是专有名词：经历里写 LLM 工具，草稿说 AI 工具，不算编造
 _ABOUT_COMPANY = re.compile(rf"{COMPANY}|\b(this|our|the) (company|organi[sz]ation|mission)\b|\b(join|work (at|for|with)) us\b", re.I)
 _COMPANY_SENTENCES = 12
 
@@ -69,7 +75,7 @@ def strip_citations(text: str) -> str:
 def check(text: str, sources: Sources, limit: int) -> Checked:
     errors, citations = [], []
     taxonomy = load_taxonomy()
-    allowed_names = set(words(sources.company))
+    allowed_names = set(words(sources.company)) | set(words(sources.texts.get("J0", ""))) | _NOT_NAMES      # J0 是职位名和公司名
     for sentence in split(text):
         ids, plain = cited(sentence), strip_citations(sentence)
         problems = []
@@ -79,7 +85,7 @@ def check(text: str, sources: Sources, limit: int) -> Checked:
             problems.append(f"cites ids that were not given: {', '.join(unknown)}")
         citations += [i for i in ids if i in sources.texts and i not in citations]
         support = " ".join(sources.texts[i] for i in ids if i in sources.texts)
-        if _ABOUT_ME.search(plain):                  # 说我自己的句子：数字和技能要出自经历卡片，JD 里要求的不等于我有的
+        if _CLAIM.search(plain) and not _NO_CLAIM.search(plain):      # 数字和技能要出自经历卡片，JD 里要求的不等于我有的
             mine = " ".join(sources.texts[i] for i in ids if i in sources.texts and not i.startswith("J"))
             only_job = [n for n in _NUMBER.findall(plain) if n in _NUMBER.findall(support) and n not in _NUMBER.findall(mine)] + \
                        [s for s in find(taxonomy.technical, plain) if s in find(taxonomy.technical, support) and s not in find(taxonomy.technical, mine)]
@@ -139,11 +145,15 @@ order by id desc limit 1
 """
 
 
+def fact_text(card: Card) -> str:
+    where = f" ({card.org}{', ' + card.period if card.period else ''})" if card.org else ""
+    return " ".join(filter(None, [f"{card.title}{where}:", card.statement]))
+
+
 def sources_for(conn: psycopg.Connection, job_id: int, question: str) -> tuple[Sources, dict[str, str], dict[str, str]]:
     title, company, text, sections, must, rule_skills = conn.execute(_JOB, (job_id,)).fetchone()
     cards = search.facts(conn, question, must or rule_skills)
-    facts = {c.id: " ".join(filter(None, [f"{c.title}" + (f" ({c.org}{', ' + c.period if c.period else ''})" if c.org else "") + ":", c.statement]))
-             for c in cards}
+    facts = {c.id: fact_text(c) for c in cards}
     about_company = clean.company_text(sections) if _ABOUT_COMPANY.search(mask_company(question, company)) else ""
     jd = jd_sentences(title, company, text, about_company)
     return Sources(company, facts | jd), facts, jd

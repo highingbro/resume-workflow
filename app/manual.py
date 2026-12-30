@@ -51,11 +51,11 @@ except ProfileError:
 
 
 def copyable(items: dict[str, str]) -> None:
-    columns = st.columns(3)
+    columns = st.columns(4)
     for i, (label, ref) in enumerate((label, ref) for label, ref in items.items() if profile.value(ref)):
-        with columns[i % 3]:
+        with columns[i % 4]:
             st.caption(label)
-            st.code(profile.value(ref), language=None)
+            st.code(profile.value(ref), language=None, wrap_lines=True)
 
 
 def show_profile() -> None:
