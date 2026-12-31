@@ -292,3 +292,14 @@ def test_other_ways_to_write_a_school_and_a_major(service):
 
 def test_an_email_field_is_filled_where_there_is_one(service):
     assert ask(service, "/fill", {"fields": ["emailAddress--emailAddress"]})["fields"] == {"emailAddress--emailAddress": "jordan.quark@example.com"}
+
+# ---------- 记住我填的 ----------
+
+def test_remembered_answers_come_back_marked_for_checking(service, capsys):
+    typed = [{"id": "q--7", "label": "Can you juggle?*", "kind": "select", "value": "Yes"}, {"id": "q--8", "label": "Left empty?*", "kind": "text", "value": " "},
+             {"id": "q--9", "label": "I understand that offers depend on a screening.*", "kind": "select", "value": "Yes"}]
+    assert ask(service, "/remember", {"url": URL, "questions": typed}) == {
+        "kept": 1, "skipped": ["I understand that offers depend on a screening.（要你自己确认）"]}
+    other = URL.replace("acme", "globex")
+    assert wait_for(service, {"url": other, "questions": QUESTIONS})["fields"]["q--2"] == {"value": "Yes", "from": "你以前填的", "check": True}
+    assert "juggle" not in capsys.readouterr().out

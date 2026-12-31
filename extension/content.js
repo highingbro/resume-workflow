@@ -9,13 +9,12 @@
             border-radius: 8px; font: 13px/1.5 system-ui, sans-serif; color: #1a1a1a; background: #fff; border: 1px solid #999; box-shadow: 0 2px 8px #0003; }
       button { width: 100%; padding: 6px; margin-bottom: 6px; font: inherit; cursor: pointer; }
       button[hidden] { display: none; }
-      #record { padding: 2px; font-size: 12px; }
       p { margin: 0; white-space: pre-line; }
     </style>
-    <div><button id="fill">填这一页</button><button id="replace" hidden></button><button id="record">记录页面结构</button><p role="status"></p></div>`;
+    <div><button id="fill">填这一页</button><button id="replace" hidden></button><button id="record">记住这一页</button><p role="status"></p></div>`;
   const [fill, replace, record] = root.querySelectorAll("button");
   const status = root.querySelector("p");
-  const IDLE = "只填空着的，填完请逐项检查。";
+  const IDLE = "只填空着的，填完请逐项检查。自己补填的，点「记住这一页」，下次遇到同样的题就会自动填。";
   const PASSWORD = "这一页有密码框，插件不工作。";
   const MISSING = "这一页没有我能填的，请自己填。";
 
@@ -33,6 +32,7 @@
       replace.hidden = true;
       last = page;
     }
+    record.hidden = Boolean(review());
     fill.textContent = review() ? "存一份这份申请" : "填这一页";
     for (const button of [fill, replace, record]) button.disabled = locked || busy;
     noteOpenLists();
@@ -97,12 +97,15 @@
 
   onClick(fill, "正在填……", () => run(false));
   onClick(replace, "正在改……", () => run(true));
-  onClick(record, "正在记录……", async () => {
+  onClick(record, "正在记……", async () => {
     host.remove(); // 面板不算页面的一部分
     const page = readPage();
     document.body.append(host);
-    const answer = await ask("/record", page);
-    return answer.error ?? `已记录：${page.step || "这一页"}，${page.controls} 个控件，${page.lists.length} 个下拉列表。`;
+    const { error, kept, skipped } = await ask("/remember", { url: location.origin + location.pathname, questions: answersOnPage() });
+    if (error) return error;
+    ask("/record", page); // 页面结构另外存，里面没有我填的内容
+    save();
+    return (kept ? `记住了 ${kept} 题，只存在本机。下次会自动填，标成橙色让你核对。` : "这一页没有要记的题。") + listed("没有记", skipped);
   });
 
   let timer;

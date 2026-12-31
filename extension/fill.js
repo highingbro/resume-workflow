@@ -380,6 +380,11 @@ function questionsOnPage() {
     }));
 }
 
+// 「记住这一页」：我填好的题目和回答。基本资料、工作经历和「我同意」这类勾选框不在里面
+function answersOnPage() {
+  return questionsOnPage().map((question) => ({ ...question, value: current(field(question.id)) ?? "" })).filter((question) => question.kind !== "date");
+}
+
 // 答案一个一个来，来一个填一个。写草稿可能要一两分钟
 async function fillAnswers(key, ask, { replace, stopped, say }) {
   const results = [];

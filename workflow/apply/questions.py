@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import date
 from urllib.parse import urlsplit
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 import psycopg
 
 from workflow import config
-from workflow.apply import answers, classify, drafting, lookup
+from workflow.apply import answers, classify, drafting, lookup, remembered
 from workflow.apply.profile import Profile
 from workflow.llm import client, usage
 from workflow.sources.base import external_id
@@ -22,6 +23,8 @@ from workflow.tracker_bridge import company_core
 # 收到一个答案就给插件一个，不等全部想完：(字段编号, 值, 从哪来, 要不要核对)
 Give = Callable[[str, "str | list[str]", str, bool], None]
 
+# 「Have you been previously employed by any <company> Company?」
+_WORKED_HERE = re.compile(r"^have you (ever |previously )?(been )?(previously )?(work(ed)?|employed)\b.*<company>", re.I)
 _KINDS = {"select", "radio", "checkbox", "text", "textarea", "date"}
 _classified: dict[tuple[str, str], tuple[str, str | None]] = {}      # 同一道题反复点「填这一页」不用再问 LLM
 
@@ -61,7 +64,7 @@ def _source(conn: psycopg.Connection | None) -> str | None:
 def _derived(conn: psycopg.Connection | None, profile: Profile, field: dict, job: dict) -> str | list[str] | None:
     """按页面自带的编号认出来、能从资料里推出来的几项。"""
     name = field["field_id"].split("--")[-1]
-    if name == "candidateIsPreviousWorker":
+    if name == "candidateIsPreviousWorker" or (field["type"] in classify.CHOICE and _WORKED_HERE.search(classify.mask_company(field["label"], job["company"]))):
         return _worked_here(profile, job["company"])
     if name == "hispanicOrLatino":
         return _hispanic(profile)
@@ -89,8 +92,11 @@ def fields_of(questions: list[dict]) -> list[dict]:
 
 def answer(conn: psycopg.Connection | None, profile: Profile, questions: list[dict], job: dict, give: Give) -> None:
     """先给有现成答案的，再问 LLM，最后写草稿。conn 为 None（连不上数据库）时只用本机的资料。"""
-    unknown, open_ones = [], []
+    unknown, open_ones, own = [], [], remembered.load(profile)
     for f in fields_of(questions):
+        if value := remembered.exact(own, f["label"], job["company"]):
+            give(f["field_id"], value, "你以前填的", True)
+            continue
         if value := _derived(conn, profile, f, job):
             give(f["field_id"], value, "按资料推断", True)
             continue
@@ -103,6 +109,11 @@ def answer(conn: psycopg.Connection | None, profile: Profile, questions: list[di
             open_ones.append(f)
         elif found.unknown:
             unknown.append(f)
+    near = remembered.similar(own, [f["label"] for f in unknown], job["company"])
+    for f, value in zip(unknown, near):
+        if value:
+            give(f["field_id"], value, "相似的题你以前填的", True)
+    unknown = [f for f, value in zip(unknown, near) if not value]
     if conn is None:
         return
     new = [f for f in unknown if (f["label"], f["type"]) not in _classified]
@@ -116,9 +127,9 @@ def answer(conn: psycopg.Connection | None, profile: Profile, questions: list[di
             give(f["field_id"], value, "LLM 认的预设", True)
         elif category == "open":
             open_ones.append(f)
-        elif category == "ask_user" and classify.FOLLOWS not in f["label"] and (near := answers.similar(conn, f["label"], job["company"], limit=1)) and \
-                (near[0]["scope"] == "global" or near[0]["company_norm"] == job["company_norm"]):
-            give(f["field_id"], near[0]["answer_text"], "相似问题的回答", True)
+        elif category == "ask_user" and classify.FOLLOWS not in f["label"] and (old := answers.similar(conn, f["label"], job["company"], limit=1)) and \
+                (old[0]["scope"] == "global" or old[0]["company_norm"] == job["company_norm"]):
+            give(f["field_id"], old[0]["answer_text"], "相似问题的回答", True)
     if job["id"] is None:                        # 库里没有这个岗位，没有 JD 可以依据
         return
     for f in open_ones:

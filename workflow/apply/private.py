@@ -40,7 +40,10 @@ def _too_common(value: str) -> bool:
 
 
 def secrets(profile: Profile) -> list[Secret]:
-    items = dict(_leaves(profile.data))
+    # remembered 里标了 private 的回答才算；其他是「从哪知道的」这类普通回答，题目原文也不是我的资料
+    kept = {f"preset.remembered.{n}": str(i["answer"]) for n, i in enumerate(profile.data.get("remembered") or [])
+            if isinstance(i, dict) and i.get("private") and i.get("answer")}
+    items = dict(_leaves({k: v for k, v in profile.data.items() if k != "remembered"})) | kept
     if full := profile.value("profile.full_name"):
         items["profile.full_name"] = full
     result = []
@@ -63,7 +66,7 @@ def _words(value: str) -> str:
 
 
 def skipped(profile: Profile) -> list[str]:
-    return [ref for ref, value in _leaves(profile.data) if _too_common(value)]
+    return [ref for ref, value in _leaves({k: v for k, v in profile.data.items() if k != "remembered"}) if _too_common(value)]
 
 
 def contains(text: str, profile: Profile) -> bool:

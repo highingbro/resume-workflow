@@ -5,7 +5,8 @@
 - /fill、/match、/resume：当前这一页要填的值、下拉框该选哪一项、简历文件。
 - /more：公司自己出的问题和自愿披露。要查答案库、问 LLM、写草稿，可能要一两分钟，所以在后台做，插件隔一会儿来取一次。
 - /archive：把这一页最后填的内容存到本机的 local/submitted/，面试前翻看。
-- /record：页面有哪些字段、长什么结构，存到 local/workday/，用来写和改填表代码。
+- /remember：我自己填的题目和回答，点「记住这一页」才发来，只存进本机的 profile.yaml。
+- /record：页面有哪些字段、长什么结构，存到 local/workday/，用来写和改填表代码。里面没有我填的内容。
 - /report：哪个字段没填上、卡在哪一步，也存在那里。只有字段编号，没有内容。
 
 它会返回我的个人资料，所以 Host、Origin 和随机口令都对才处理，也从不返回允许跨站读取的响应头。终端里只打印数量，不打印值。
@@ -31,7 +32,7 @@ import psycopg
 from dotenv import load_dotenv
 
 from workflow import config, db
-from workflow.apply import archive, options, private, questions, workday
+from workflow.apply import archive, options, private, questions, remembered, workday
 from workflow.apply.profile import Profile, ProfileError
 from workflow.sources.base import external_id
 
@@ -156,6 +157,22 @@ class Answers:
 _saving = threading.Lock()
 
 
+def remember(asked: dict) -> dict:
+    """记下这一页我填的回答。题目的写法和 /fill 用同一套整理办法，下次才对得上。"""
+    given = [q for q in asked.get("questions") or [] if isinstance(q, dict)]
+    fields, url = questions.fields_of(given), str(asked.get("url") or "")
+    try:
+        with db.connect(connect_timeout=5) as conn:
+            company = questions.find_job(conn, url)["company"]
+    except (psycopg.Error, RuntimeError):
+        company = questions.find_job(None, url)["company"]
+    values = {q["id"]: q["value"] for q in given if isinstance(q.get("id"), str) and isinstance(q.get("value"), str)}
+    with _saving:
+        kept, skipped = remembered.save(fields, values, company)
+    say(f"记住了 {len(kept)} 道题")
+    return {"kept": len(kept), "skipped": [f"{label[:60]}（{why}）" for label, why in skipped.items() if why != "资料里有"]}
+
+
 def save_answers(asked: dict) -> dict:
     """插件把这一页最后的内容发来存档。文件里全是个人资料，只存本机。"""
     items = [(str(i[0])[:1000], str(i[1])[:20_000]) for i in asked.get("items") or [] if isinstance(i, list) and len(i) == 2]
@@ -228,7 +245,7 @@ def say(text: str) -> None:
     print(f"[{datetime.now():%H:%M:%S}] {text}", flush=True)
 
 
-ANSWERS = {"/hello": lambda asked: {"ok": True}, "/fill": fill, "/more": Answers.more, "/match": match, "/resume": resume, "/archive": save_answers,
+ANSWERS = {"/hello": lambda asked: {"ok": True}, "/fill": fill, "/more": Answers.more, "/match": match, "/resume": resume, "/archive": save_answers, "/remember": remember,
             "/record": record, "/report": report}
 
 

@@ -52,20 +52,24 @@ def set_token(context, token):
     return answer
 
 
-def visit(context, path="/en-US/Careers/job/Remote/Data-Intern_JR1/apply/applyManually?source=x", button="记录页面结构"):
+def visit(context, path="/en-US/Careers/job/Remote/Data-Intern_JR1/apply/applyManually?source=x", button="记住这一页"):
     page = context.new_page()
     page.goto(SITE + path)
     page.wait_for_selector(f"text={button}")
     return page
 
 
-def press(page, button="记录页面结构"):
+def press(page, button="记住这一页"):
     page.click(f"text={button}")
     page.wait_for_function("() => [...document.querySelectorAll('*')].some(e => e.shadowRoot && !/正在|只填空着的/.test(e.shadowRoot.querySelector('p').textContent))")
     return page.locator("p[role=status]").inner_text()
 
 
 def saved():
+    for _ in range(100):                                                     # 页面结构在后台存
+        if (config.LOCAL_DIR / "workday").exists() and any((config.LOCAL_DIR / "workday").glob("*.json")):
+            break
+        time.sleep(0.05)
     return [json.loads(f.read_text(encoding="utf-8")) for f in sorted((config.LOCAL_DIR / "workday").glob("*.json"))]
 
 
@@ -82,7 +86,7 @@ def test_a_page_is_recorded_without_what_i_entered(chrome):
     page.click("#address--state")
     page.wait_for_timeout(400)                                               # 列表开着的时候被记下来，之后自己关上
     page.wait_for_function("() => !document.querySelector('body > ul')")
-    assert press(page).startswith("已记录：My Information")
+    assert press(page).startswith("这一页没有要记的题")                       # 没有 data-fkit-id 的不算题目；页面结构照样存
 
     [record] = saved()
     assert "SECRET" not in json.dumps(record)
@@ -101,7 +105,7 @@ def test_a_page_is_recorded_without_what_i_entered(chrome):
     for expected in ("First Name*", "Have you worked here before?", "Yes", "No", "I have a preferred name", "Save and Continue"):
         assert expected in texts
     assert any(n.get("type") == "file" and n.get("hidden") for n in found)
-    assert "记录页面结构" not in texts                                          # 自己的面板不算页面的一部分
+    assert "记住这一页" not in texts                                          # 自己的面板不算页面的一部分
 
     # 页面没有被动过：只有我自己点的那一下
     assert page.evaluate("window.clicks") == ["address--state"]
@@ -111,12 +115,12 @@ def test_a_page_is_recorded_without_what_i_entered(chrome):
 def test_it_stays_out_of_pages_with_a_password(chrome):
     set_token(chrome, TOKEN)
     page = visit(chrome, "/login")
-    assert page.locator("button:has-text('记录页面结构')").is_disabled()
+    assert page.locator("button:has-text('记住这一页')").is_disabled()
     assert "密码框" in page.locator("p[role=status]").inner_text()
     # 密码框是后来才出现的
     page = visit(chrome)
     page.evaluate("document.querySelector('main').insertAdjacentHTML('beforeend', '<input type=password>')")
-    page.wait_for_selector("button:has-text('记录页面结构'):disabled")
+    page.wait_for_selector("button:has-text('记住这一页'):disabled")
     assert not (config.LOCAL_DIR / "workday").exists()
 
 
@@ -409,3 +413,36 @@ def test_the_review_page_is_saved_for_later(chrome):
     text = path.read_text(encoding="utf-8")
     assert "acme-JR1" in path.name and "My final words." in text and "12 Elm Street" in text and "存一份" not in text
     assert page.evaluate("touched") == []
+
+
+# ---------- 记住这一页 ----------
+
+def test_what_i_typed_is_filled_next_time(chrome):
+    page = form(chrome, "questions")
+    press(page, "填这一页")
+    page.click("#primaryQuestionnaire--a5")
+    page.click("body > [role=listbox] >> text=Yes")
+    page.check("#r1")
+    page.fill("#primaryQuestionnaire--a4", "Because of the robots.")
+    page.check("#certify")
+    page.wait_for_function("() => document.getElementById('primaryQuestionnaire--a5').textContent === 'Yes'")
+    said = press(page)
+    assert said.startswith("记住了 2 题，只存在本机") and "没有记：Why do you want this role?（开放题）" in said
+    remembered = config.PROFILE_PATH.read_text(encoding="utf-8").split("remembered:")[1]
+    assert "Can you juggle?" in remembered and "Small ones" in remembered
+    assert not any(word in remembered for word in ("robots.", "certify", "authorized", "Hispanic"))
+
+    page = visit(chrome, f"{JOB.replace('JR1', 'JR2')}/questions")           # 另一个岗位
+    said = press(page, "填这一页")
+    assert page.evaluate("state['primaryQuestionnaire--a5']") == "Yes" and page.is_checked("#r1") and not page.is_checked("#certify")
+    assert "Can you juggle?（你以前填的）" in said and color(page, "primaryQuestionnaire--a5") == ORANGE
+
+    # 存档里有我手填的
+    texts = [p.read_text(encoding="utf-8") for p in (config.LOCAL_DIR / "submitted").iterdir()]
+    assert any("Because of the robots." in text for text in texts)
+
+
+def test_there_is_nothing_to_remember_on_the_review_page(chrome):
+    set_token(chrome, TOKEN)
+    page = visit(chrome, f"{JOB}/review", button="存一份这份申请")
+    assert page.locator("#record").is_hidden()
