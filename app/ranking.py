@@ -5,17 +5,24 @@ from psycopg.rows import dict_row
 
 import common
 import jobcard
-from workflow import config, manual_add
+from workflow import config, manual_add, settings
 from workflow.rag import cards
 from workflow.rank import final
 
 _JOBS = f"""
 select {jobcard.COLUMNS}
-from jobs where status = %s and is_active and user_status = 'none'
+from jobs where status = %s and is_active and user_status = 'none' and (%s::text[] is null or platform = any(%s))
 order by manual desc, score desc nulls last, rough_score desc nulls last, id
 """
 
+SCOPE_NAMES = {"all": "全部", "auto": "能自动填的（Greenhouse、Ashby）", "assisted": "加上用插件填的 Workday"}
+
 conn = common.connection()
+
+
+def on_scope() -> None:
+    settings.save_scope(conn, st.session_state["scope"])
+    common.rescore()
 
 
 def on_add() -> None:
@@ -45,6 +52,9 @@ st.title("今日排名")
 top = st.columns([1, 3], vertical_alignment="bottom")
 shown = top[0].number_input("显示几个", 1, 50, config.DISPLAY_TOP_N)
 top[1].button("立即补抓 JD", on_click=common.start_fetch)
+scope = settings.load_scope(conn)
+st.radio("看哪些岗位", list(SCOPE_NAMES), list(SCOPE_NAMES).index(scope), format_func=SCOPE_NAMES.get, key="scope", horizontal=True, on_change=on_scope,
+         help="LLM 也只细看你选的这些。换了之后在后台细看打分，大约一分钟（正在补抓的话，要等它补完），看左边的进度，好了点「刷新页面」")
 if message := st.session_state.pop("added", None):
     st.success(message)
 
@@ -62,8 +72,11 @@ with st.expander("手动添加岗位", expanded="add-error" in st.session_state)
 applied = jobcard.load_applied()
 
 
+only = list(settings.SCOPES[scope] or ()) or None
+
+
 def open_jobs(status: str) -> list[dict]:
-    rows = conn.cursor(row_factory=dict_row).execute(_JOBS, (status,)).fetchall()
+    rows = conn.cursor(row_factory=dict_row).execute(_JOBS, (status, only, only)).fetchall()
     return [r for r in rows if applied is None or not applied.has(r["url"], r["company"], r["title"])]
 
 
@@ -75,7 +88,8 @@ texts = dict(conn.execute("select jd_hash, cleaned_text from jd_documents where 
                           ([j["jd_hash"] for j in picked + failed],)).fetchall())
 
 if not picked:
-    st.info("现在没有打过分的岗位。点「立即补抓 JD」会接着抽取和打分，或者等下一次岗位发现。")
+    st.info("现在没有打过分的岗位。点「立即补抓 JD」会接着抽取和打分，或者等下一次岗位发现。"
+            + ("也可以在上面改成看全部。" if only else ""))
 for job in picked:
     show(job, texts.get(job["jd_hash"], ""))
 if len(waiting) > len(picked):

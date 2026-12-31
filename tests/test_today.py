@@ -134,6 +134,26 @@ def test_extraction_respects_company_limit_and_backlog(db_conn, monkeypatch):
     assert asked == ["Job title: J1", "Job title: J9"]                      # Acme：一个要投 + J1，满了
 
 
+def test_extraction_follows_the_platforms_i_look_at(db_conn, monkeypatch):
+    asked = fake_llm(monkeypatch)
+    for n, platform in enumerate(("other", "greenhouse", "workday", "ashby", "lever"), 1):
+        db_conn.execute("update jobs set platform = %s, company_norm = %s where id = %s", (platform, platform, add_job(db_conn, n, days=n)))
+    db_conn.execute("update jobs set sources = '{manual}' where platform = 'lever'")
+
+    def run(scope):
+        asked.clear()
+        settings.save_scope(db_conn, scope)
+        pipeline.extract_top(db_conn, None, time.monotonic() + 60, Counter(), Counter())
+        return [a.removeprefix("Job title: ") for a in asked]
+
+    assert run("auto") == ["J5", "J2", "J4"]                                 # 手动添加的总是要看
+    assert run("assisted") == ["J3"] and run("all") == ["J1"]                # 看过的不重复花额度
+    with pytest.raises(ValueError):
+        settings.save_scope(db_conn, "everything")
+    db_conn.execute("update settings set value = '\"gone\"' where key = 'ranking_scope'")
+    assert settings.load_scope(db_conn) == "all"                             # 认不出的当作全部
+
+
 def test_newer_jobs_are_extracted_first(db_conn, monkeypatch):
     """匹配差不多时先抽新发布的；旧岗位匹配明显更好时仍然排前面。很久以前发布的也不会算出错。"""
     asked = fake_llm(monkeypatch)

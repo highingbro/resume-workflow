@@ -35,6 +35,24 @@ def test_ranking_page(app, migrated_db, monkeypatch):
     assert query(migrated_db, "select user_status from jobs where title = 'Intern 2'") == [("none",)]
 
 
+def test_ranking_can_show_only_forms_i_do_not_fill_by_hand(app, migrated_db):
+    for n, (platform, company) in enumerate((("other", "Acme"), ("greenhouse", "Globex"), ("ashby", "Hooli"), ("workday", "Initech")), 2):
+        add_job(migrated_db, n, f"Intern {n}", platform=platform, company=company)
+
+    def shown():
+        assert not app.exception
+        return [n for n in range(2, 6) if f"Intern {n}]" in text(app)]
+
+    app.run()
+    assert shown() == [2, 3, 4, 5] and FakeProcess.command == []
+    app.radio(key="scope").set_value("auto").run()
+    assert shown() == [3, 4]
+    assert (FakeProcess.started, FakeProcess.command) == (2, ["--limit", "0"])        # 只细看打分，不重新补抓
+    app.radio(key="scope").set_value("assisted").run()
+    assert shown() == [3, 4, 5]
+    assert query(migrated_db, "select value from settings where key = 'ranking_scope'") == [("assisted",)]
+
+
 def test_unreadable_tracker_is_announced(app, monkeypatch):
     monkeypatch.setattr(config, "TRACKER_DB_PATH", "")
     app.run()

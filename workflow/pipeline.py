@@ -106,6 +106,11 @@ def apply_rules(conn: psycopg.Connection, criteria: JobCriteria, funnel: Counter
 
 # ---------- 阶段 6：LLM 抽取 ----------
 
+def _platforms(conn: psycopg.Connection) -> list[str] | None:
+    only = settings.SCOPES[settings.load_scope(conn)]
+    return list(only) if only else None
+
+
 def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline: float,
                 funnel: Counter, errors: Counter) -> None:
     """保证粗排前 LLM_TOP_K 名、还没标注的岗位都有抽取结果，缺的才调 LLM。同一公司最多占 MAX_PER_COMPANY 名，
@@ -115,6 +120,7 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
     新鲜度和方向只在最终分里算的话，新岗位和想投的方向进不了前几名，根本没有机会打分。
     rough_score 本身不含这两项，只表示匹配程度。
 
+    排名页选了只看某些平台时，只在这些平台里取前几名（settings.SCOPES）；手动添加的总是算上。
     只看前几名，不往下抽：没有新岗位进前几名，重复运行就不花额度。
     还有大量 JD 没读时（第一次全量要分几次），名次会大变，只抽界面上要显示的那几份。
     """
@@ -127,7 +133,8 @@ def extract_top(conn: psycopg.Connection, discovery_run_id: int | None, deadline
         "from jobs j left join lateral (select direction from jd_extractions e where e.jd_hash = j.jd_hash "
         "  order by e.prompt_version desc, e.created_at desc limit 1) x on true "
         "where j.status in ('new', 'scored') and j.is_active and j.user_status = 'none' and j.rough_score is not null "
-        "order by j.first_seen_at, j.id").fetchall()
+        "and (%(only)s::text[] is null or j.platform = any(%(only)s) or 'manual' = any(j.sources)) "
+        "order by j.first_seen_at, j.id", {"only": _platforms(conn)}).fetchall()
     weights = settings.load_directions(conn)
 
     def priority(job: dict) -> float:

@@ -141,7 +141,7 @@ pytest -m "not browser"
 pytest -m browser
 ```
 
-There are 719 tests. The browser tests use a real Chromium with made-up forms and no network access. Both groups run in CI on every push.
+There are more than 700 tests. The browser tests use a real Chromium with made-up forms and no network access. Both groups run in CI on every push.
 
 ## Layout
 

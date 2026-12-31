@@ -20,6 +20,9 @@ from workflow.extract import rules
 
 CRITERIA_KEY = "job_criteria"
 DIRECTIONS_KEY = "direction_weights"
+SCOPE_KEY = "ranking_scope"
+# 排名页看哪些平台的岗位，由界面切换。LLM 也只细看这个范围里的，额度不花在不看的岗位上。None 是全部
+SCOPES: dict[str, tuple[str, ...] | None] = {"all": None, "auto": ("greenhouse", "ashby"), "assisted": ("greenhouse", "ashby", "workday")}
 CRITERIA_PATH = config.LOCAL_DIR / "job_criteria.yaml"
 
 
@@ -54,6 +57,19 @@ def load_directions(conn: psycopg.Connection) -> dict[str, float]:
     """
     row = conn.execute("select value from settings where key = %s", (DIRECTIONS_KEY,)).fetchone()
     return row[0] if row else {}
+
+
+def load_scope(conn: psycopg.Connection) -> str:
+    row = conn.execute("select value from settings where key = %s", (SCOPE_KEY,)).fetchone()
+    return row[0] if row and row[0] in SCOPES else "all"
+
+
+def save_scope(conn: psycopg.Connection, scope: str) -> None:
+    if scope not in SCOPES:
+        raise ValueError(f"没有这个范围：{scope}")
+    conn.execute(
+        "insert into settings (key, value) values (%s, %s) "
+        "on conflict (key) do update set value = excluded.value, updated_at = now()", (SCOPE_KEY, Jsonb(scope)))
 
 
 def push_directions(conn: psycopg.Connection, weights: dict[str, float]) -> None:

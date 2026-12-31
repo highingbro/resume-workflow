@@ -54,15 +54,20 @@ def _fetching() -> dict:
     return {}
 
 
-def start_fetch() -> None:
-    """另起一个进程补抓 JD，不挡住界面。已经在跑就不重复启动。"""
+def start_fetch(*args: str) -> None:
+    """另起一个进程补抓 JD，不挡住界面。已经在跑就不重复启动：它最后也会细看和打分，用的是那时的设置。"""
     state = _fetching()
     if "process" in state and state["process"].poll() is None:
         return
     FETCH_LOG.parent.mkdir(exist_ok=True)
     with FETCH_LOG.open("w", encoding="utf-8") as log:
-        state["process"] = subprocess.Popen([sys.executable, "-m", "workflow.fetch_pending"], cwd=config.BASE_DIR,
+        state["process"] = subprocess.Popen([sys.executable, "-m", "workflow.fetch_pending", *args], cwd=config.BASE_DIR,
                                             stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUTF8": "1"})
+
+
+def rescore() -> None:
+    """只做细看和打分，不补抓：换了排名范围之后用，30 份大约一分钟。"""
+    start_fetch("--limit", "0")
 
 
 def auto_fetch() -> None:

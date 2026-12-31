@@ -17,10 +17,11 @@ def no_real_waiting():
 
 
 class FakeProcess:
-    started = 0
+    started, command = 0, []
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, command, **kwargs):
         type(self).started += 1
+        type(self).command = command[3:]                                  # python -m workflow.fetch_pending 后面的参数
 
     def poll(self):
         return 0
