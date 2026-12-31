@@ -25,6 +25,7 @@ The people, companies and text in these screenshots are made up.
 ## How it works
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 flowchart TB
   subgraph cloud["GitHub Actions, once a day"]
     A["Collect postings from the SimplifyJobs list<br/>and from Greenhouse and Ashby job boards"]
