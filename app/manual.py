@@ -184,10 +184,12 @@ def show_drafts(job: dict, written: list[dict]) -> None:
 
 
 def searched(jobs: list[dict]) -> list[dict]:
-    """公司名和职位名里含有搜索框里的每个词。不管大小写、空格和标点：tdsynnex 也能找到 TD Synnex。"""
+    """公司名、职位名或平台里含有搜索框里的每个词。不管大小写、空格和标点：tdsynnex 能找到 TD Synnex，hpe 能找到 Hewlett Packard Enterprise。"""
     squeeze = lambda text: re.sub(r"[\W_]+", "", text.lower())                 # noqa: E731
     words = [w for w in map(squeeze, st.session_state.get("search", "").split()) if w]
-    return [j for j in jobs if all(w in squeeze(j["company"] + j["title"]) for w in words)]
+    text = {j["id"]: squeeze(j["company"] + j["title"] + PLATFORMS[j["platform"]]) for j in jobs}
+    initials = {j["id"]: "".join(w[0] for w in re.findall(r"\w+", j["company"].lower())) for j in jobs}
+    return [j for j in jobs if all(w in text[j["id"]] or len(w) > 1 and initials[j["id"]].startswith(w) for w in words)]
 
 
 def listing(everything: list[dict]) -> None:
@@ -237,7 +239,7 @@ if failed := queue.unregistered(conn):
 show_profile()
 st.caption("打开职位页之前点「开始投」，提交之后点「投完了」。没点过「开始投」也可以直接点「投完了」，只是不计时。")
 todo = rows(_TODO)
-st.text_input(f"搜索（清单里有 {len(todo)} 个）", key="search", placeholder="公司名或职位名，输入后按回车")
+st.text_input(f"搜索（清单里有 {len(todo)} 个）", key="search", placeholder="公司名、简称、职位名或平台（如 workday），输入后按回车")
 listing(todo)
 st.subheader("排队等自动填表")
 st.caption("启动 worker 后会自动处理，进展看「审核队列」。急着投的也可以先自己投，投完点「投完了」。")

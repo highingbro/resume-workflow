@@ -57,7 +57,7 @@
     replace.hidden = !different.length;
     replace.textContent = `换成资料里的（${different.length} 处）`;
     if (results.length) {
-      ask("/report", { host: location.hostname, step: clean(document.querySelector(STEP)?.textContent), results: results.map(({ id, state, why }) => ({ id, state, why })) });
+      ask("/report", { host: location.hostname, step: clean(document.querySelector(STEP)?.textContent), results: results.map(({ id, state, why, seen }) => ({ id, state, why, seen })) });
     }
     return (results.length ? `填好 ${of("filled").length} 处，本来就对 ${of("same").length} 处。` : MISSING)
       + listed("和资料不一样，没动", different.map((r) => r.label))

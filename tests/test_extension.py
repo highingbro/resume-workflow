@@ -234,6 +234,32 @@ def test_a_choice_that_does_not_fit_is_left_empty(chrome):
     assert "Phone Device Type（选项里没有）" in said and "还要你填：Have you" in said
     assert page.evaluate("state['phoneNumber--phoneType']") is None and not page.query_selector("body > [role=listbox]")
     assert color(page, "phoneNumber--phoneType") == ORANGE
+    assert failures() == [{"id": "phoneNumber--phoneType", "state": "failed", "why": "选项里没有", "seen": ["Select One", "Mobile Home", "Fax"]}]
+
+
+def failures():
+    lines = (config.LOCAL_DIR / "workday" / "fills.jsonl").read_text(encoding="utf-8").splitlines()
+    return [r for r in json.loads(lines[-1])["results"] if r["state"] == "failed"]
+
+
+def test_websites_under_another_name(chrome):
+    """网站那一段，各公司的编号不一样。"""
+    page = form(chrome, "experience")
+    page.evaluate("RENAME = 'webAddress'")
+    assert "没填上" not in press(page, "填这一页")
+    assert page.evaluate("Object.entries(state).filter(([id]) => id.startsWith('webAddress'))") == [[page.evaluate("lastPanel") + "--link", "https://github.com/jquark"]]
+
+
+@pytest.mark.parametrize("change, why, seen", [
+    ("RENAME = 'odd'", "加不了新的一段", ["odd", "odd--link"]),
+    ("RENAME = 'webAddress'; EXTRA = true", "不认识这一段的字段", None)])       # 有两个输入框：分不清哪个是网址，不猜
+def test_websites_i_cannot_recognise_are_reported(chrome, change, why, seen):
+    page = form(chrome, "experience")
+    page.evaluate(change)
+    assert why in press(page, "填这一页")
+    [failed] = failures()
+    assert (failed["id"], failed["why"]) == ("websites", why) and (seen is None or failed["seen"] == seen)
+    assert "https://github.com/jquark" not in page.evaluate("Object.values(state)")
 
 
 def visit_with_choices(context, choices):

@@ -212,7 +212,8 @@ def test_manual_list_drafts_and_registration(pages, db_conn, llm, monkeypatch): 
 
 def test_manual_list_can_be_searched(pages, db_conn):                                        # noqa: F811
     first, _ = queue(db_conn, 1, platform="workday", user_status="manual_todo", company="TD Globex")
-    second, _ = queue(db_conn, 2, platform="workday", user_status="manual_todo", company="Initech")
+    second, _ = queue(db_conn, 2, platform="workday", user_status="manual_todo", company="Initech Robot Labs")
+    db_conn.execute("update jobs set platform = 'other' where id = %s", (second,))
     for job_id, title in ((first, "AI Pioneer Internship"), (second, "Data Intern")):
         db_conn.execute("update jobs set title = %s where id = %s", (title, job_id))
     app = pages("manual.py")
@@ -226,6 +227,8 @@ def test_manual_list_can_be_searched(pages, db_conn):                           
     assert shown("tdglobex") == shown("td GLOBEX") == shown("pioneer") == shown("globex ai") == [first]
     assert shown("intern") == [first, second] and shown("globex data") == []
     assert "没有符合搜索的" in text(app)
+    assert shown("IRL") == shown("ir data") == [second] and shown("rl") == []                # 公司简称，从头开始才算
+    assert shown("workday") == [first] and shown("公司官网") == [second]
     assert shown("(") == [first, second]                                     # 只有标点等于没搜
 
     shown("globex")

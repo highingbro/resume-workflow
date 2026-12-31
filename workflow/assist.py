@@ -70,10 +70,13 @@ def scrub(node: object, patterns: list[re.Pattern]) -> object:
     return node
 
 
-def _patterns(profile: Profile) -> list[re.Pattern]:
-    """只查 profile 那一段。预设存的是选项原文：从选项列表里抠掉它，反而说明了我选的是哪个。"""
+def _patterns(profile: Profile, common: bool = True) -> list[re.Pattern]:
+    """只查 profile 那一段。预设存的是选项原文：从选项列表里抠掉它，反而说明了我选的是哪个。
+
+    common=False 时不查学校、学位这类：网站的选项里本来就有，换掉就看不出原来怎么写的。
+    """
     # 长的先查：邮箱里带着名字，学校名里带着城市，先换掉短的，长的就认不全了
-    found = [s.pattern for s in private.secrets(profile) if s.ref.startswith("profile.")]
+    found = [s.pattern for s in private.secrets(profile) if s.ref.startswith("profile.") and (common or s.level != "common")]
     return [_CONTACT] + sorted(found, key=lambda p: len(p.pattern), reverse=True)
 
 
@@ -123,14 +126,14 @@ def _direction(url: str) -> str | None:
 
 
 def report(asked: dict) -> dict:
-    """每个字段填得怎么样。只收编号和固定的几种结果，别的一概不存。"""
-    results = [{"id": str(r.get("id"))[:120], "state": str(r.get("state"))[:20], "why": str(r.get("why") or "")[:60]}
-               for r in asked.get("results") or [] if isinstance(r, dict)]
+    """每个字段填得怎么样。只收编号、固定的几种结果，和没匹配上时网站给的选项，别的一概不存。"""
+    results = [{"id": str(r.get("id"))[:120], "state": str(r.get("state"))[:20], "why": str(r.get("why") or "")[:60],
+                "seen": [text[:100] for text in _texts(r.get("seen"))[:300]]} for r in asked.get("results") or [] if isinstance(r, dict)]
     folder = config.LOCAL_DIR / "workday"
     folder.mkdir(parents=True, exist_ok=True)
     line = {"at": f"{datetime.now():%Y-%m-%d %H:%M:%S}", "host": str(asked.get("host"))[:100], "step": str(asked.get("step"))[:100], "results": results}
     with (folder / "fills.jsonl").open("a", encoding="utf-8") as file:
-        file.write(json.dumps(scrub(line, _patterns(Profile.load())), ensure_ascii=False) + "\n")
+        file.write(json.dumps(scrub(line, _patterns(Profile.load(), common=False)), ensure_ascii=False) + "\n")
     return {"ok": True}
 
 

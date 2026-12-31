@@ -172,6 +172,8 @@ def test_jobs_and_schools_come_in_order(service):
     ("Master's", ["Select One", "Bachelor's Degree", "Master's Degree"], "Master's Degree"),
     ("United States", ["Canada (+1)", "United States of America (+1)"], "United States of America (+1)"),
     ("Statistics", ["Computer Science", "Mathematics and Statistics"], None),
+    ("Mobile", ["Home", "Home Cellular", "Work"], "Home Cellular"),
+    ("Mobile", ["Personal Cell", "Personal Mobile"], None),
     ("", ["Select One"], None)])
 def test_choices_are_matched_or_left_alone(service, value, choices, expected):
     assert ask(service, "/match", {"value": value, "options": choices}) == {"option": expected}
@@ -186,10 +188,13 @@ def test_the_resume_is_given_even_without_the_database(service):
 
 def test_the_report_keeps_no_values(service):
     ask(service, "/report", {"host": "acme.example", "step": "My Information", "results": [
-        {"id": "address--city", "state": "failed", "why": "选项里没有", "value": "Springfield"}, {"id": "Jordan", "state": "filled"}, "x"]})
+        {"id": "address--city", "state": "failed", "why": "选项里没有", "value": "12 Elm Street"}, {"id": "Jordan", "state": "filled"}, "x",
+        {"id": "education--degree", "state": "failed", "seen": ["Master's (MA/MS)", "Jordan", 5]}]})
     saved = (config.LOCAL_DIR / "workday" / "fills.jsonl").read_text(encoding="utf-8")
-    assert "Springfield" not in saved and "Jordan" not in saved
-    assert json.loads(saved)["results"][0] == {"id": "address--city", "state": "failed", "why": "选项里没有"}
+    assert "Elm" not in saved and "Jordan" not in saved
+    results = json.loads(saved)["results"]
+    assert results[0] == {"id": "address--city", "state": "failed", "why": "选项里没有", "seen": []}
+    assert results[2]["seen"] == ["Master's (MA/MS)", assist.REMOVED]           # 网站的选项要看得到原文，才知道怎么改
 
 
 def test_the_street_address_counts_as_private(service):

@@ -41,9 +41,14 @@ const PANEL = {
   education: (p) => text(`${p}--schoolName`, "School or University*") + drop(`${p}--degree`, "Degree*") + find(`${p}--fieldOfStudy`, "Field of Study") + text(`${p}--gradeAverage`, "Overall Result (GPA)"),
   websites: (p) => text(`${p}--url`, "URL*"),
 };
-let number = 200;
+let number = 200, RENAME = null, EXTRA = false, lastPanel = null;                               // RENAME：换一种编号，模仿别的公司
 function addPanel(name, values = {}) {
-  const p = `${name}-${number++}`;
+  let p = `${name}-${number++}`;
+  if (name === "websites" && RENAME) {
+    p = lastPanel = RENAME === "odd" ? "odd" : `${RENAME}-${number}`;
+    document.querySelector(`[data-add=${name}]`).before(html(`<div data-fkit-id="${p}${RENAME === "odd" ? "" : "--null"}">${text(`${p}--link`, "URL*")}${EXTRA ? text(`${p}--note`, "Note") : ""}</div>`));
+    return;
+  }
   const add = document.querySelector(`[data-add=${name}]`);
   add.before(html(`<div role="group"><div data-fkit-id="${p}--null">${PANEL[name](p)}</div></div>`));
   for (const [key, value] of Object.entries(values)) state[`${p}--${key}`] = value;

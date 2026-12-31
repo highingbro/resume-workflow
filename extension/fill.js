@@ -6,6 +6,7 @@
 
 const GREEN = "#188038";
 const ORANGE = "#e37400";
+const TEXT = "input[type=text], input[type=url], input:not([type]), textarea";
 const SECTION_TITLES = { workExperience: /work.?experience/i, education: /education/i, websites: /website/i };
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -22,7 +23,13 @@ async function until(look, ms = 4000) {
   }
 }
 
-class Failed extends Error {} // message 是固定的几种说法，会记到本机日志里
+// message 是固定的几种说法，会记到本机日志里。seen 是网站给的选项或编号，下次照着改
+class Failed extends Error {
+  constructor(message, seen = []) {
+    super(message);
+    this.seen = seen;
+  }
+}
 
 function mark(box, state) {
   const color = { filled: GREEN, same: GREEN, different: ORANGE, failed: ORANGE }[state];
@@ -76,7 +83,7 @@ async function pick(box, value, ask) {
   const wanted = await matching(value, choices.map((o) => clean(o.textContent)), ask);
   if (wanted === null) {
     press(button()); // 收起来
-    throw new Failed("选项里没有");
+    throw new Failed("选项里没有", choices.map((o) => clean(o.textContent)));
   }
   press(choices.find((o) => clean(o.textContent) === wanted));
   if (!(await until(() => clean(button()?.textContent) === wanted))) throw new Failed("选了没有反应");
@@ -104,7 +111,7 @@ async function search(box, value, ask) {
       type(input(), "");
       input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
       input().blur();
-      throw new Failed(seen ? "选项里没有" : "没有搜到");
+      throw new Failed(seen ? "选项里没有" : "没有搜到", seen ? seen.split("|") : []);
     }
     const option = results().find((o) => clean(o.textContent) === wanted);
     // 点最里面的：点击会往外传，不管页面在哪一层等着都收得到
@@ -153,7 +160,7 @@ function current(box) {
   if (box.querySelector("[data-uxi-widget-type=selectinput]")) return pills(box).join(" | ");
   const button = box.querySelector("button[aria-haspopup=listbox]");
   if (button) return filled(button) ? clean(button.textContent) : "";
-  const text = box.querySelector("input[type=text], input:not([type]), textarea");
+  const text = box.querySelector(TEXT);
   return text ? text.value : null;
 }
 
@@ -189,12 +196,12 @@ async function setField(id, value, ask, replace) {
         else if (box().querySelector("[data-uxi-widget-type=selectinput]")) {
           if (now) throw new Failed("已经选了别的，要自己先删掉");
           await search(box, value, ask);
-        } else await writeText(() => box().querySelector("input[type=text], input:not([type]), textarea"), value);
+        } else await writeText(() => box().querySelector(TEXT), value);
         outcome = { state: "filled" };
       }
     }
   } catch (error) {
-    outcome = { state: "failed", why: error instanceof Failed ? error.message : "程序出错" };
+    outcome = { state: "failed", why: error instanceof Failed ? error.message : "程序出错", seen: error.seen };
   }
   if (box()) mark(box(), outcome.state);
   return { id: id.replace(/-\d+--/, "--"), label: labelOf(box()), ...outcome };
@@ -206,14 +213,23 @@ function labelOf(box) {
 
 // ---------- 工作经历、学历、网站：每段一个小面板 ----------
 
-const panels = (name) => [...document.querySelectorAll(`[data-fkit-id^="${name}-"][data-fkit-id$="--null"]`)].map((p) => p.dataset.fkitId.replace(/--null$/, ""));
+// 每段的编号像 workExperience-214。网站那一段各公司的叫法不同，所以按「在哪个大段里」找，不认前缀
+const panels = (name) => idsIn(sectionOf(name)).filter((id) => /-\d+--null$/.test(id)).map((id) => id.replace(/--null$/, ""));
+const idsIn = (section) => [...(section?.querySelectorAll("[data-fkit-id]") ?? [])].map((e) => e.dataset.fkitId);
 
 function sectionOf(name) {
   return [...document.querySelectorAll("[role=group][aria-labelledby$='-section']")].find((s) => SECTION_TITLES[name].test(s.getAttribute("aria-labelledby")));
 }
 
 const KEY = { workExperience: ["companyName"], education: ["schoolName", "school"], websites: ["url"] };
-const nameIn = (panel, name) => KEY[name].map((key) => field(`${panel}--${key}`)).filter(Boolean).map(current)[0] ?? "";
+const nameIn = (panel, name) => keysOf(panel, name).map((key) => field(`${panel}--${key}`)).filter(Boolean).map(current)[0] ?? "";
+
+// 网站那一段只有一个输入框，编号没有就用它
+function keysOf(panel, name) {
+  if (name !== "websites" || field(`${panel}--url`)) return KEY[name];
+  const only = idsIn(sectionOf(name)).filter((id) => id.startsWith(`${panel}--`) && !id.endsWith("--null") && field(id).querySelector("input[type=text], input[type=url]"));
+  return only.length === 1 ? [only[0].slice(panel.length + 2)] : [];
+}
 
 // 页面上已有的和资料里的对上号。公司名可能多一截「, Ltd」，一个包含另一个就算
 function sameEntry(a, b) {
@@ -239,16 +255,22 @@ async function fillSection(name, entries, ask, replace, stopped) {
     }
     if (!panel) {
       const before = panels(name);
+      const known = idsIn(sectionOf(name));
       const add = sectionOf(name)?.querySelector("[data-automation-id=add-button]");
       if (add) press(add);
       panel = add && (await until(() => panels(name).find((p) => !before.includes(p))));
       if (!panel) {
-        results.push({ id: name, label: entry[KEY[name][0]], state: "failed", why: "加不了新的一段" });
+        results.push({ id: name, label: entry[KEY[name][0]], state: "failed", why: "加不了新的一段", seen: idsIn(sectionOf(name)).filter((id) => !known.includes(id)) });
         continue;
       }
     }
     used.add(panel);
-    for (const [key, value] of Object.entries(entry)) {
+    if (!keysOf(panel, name).length) {
+      results.push({ id: name, label: entry[KEY[name][0]], state: "failed", why: "不认识这一段的字段", seen: idsIn(sectionOf(name)) });
+      continue;
+    }
+    for (const [given, value] of Object.entries(entry)) {
+      const key = name === "websites" ? keysOf(panel, name)[0] : given;
       if (stopped()) break;
       const result = await setField(`${panel}--${key}`, value, ask, replace);
       if (result) results.push({ ...result, label: `${i + 1}. ${result.label}` });

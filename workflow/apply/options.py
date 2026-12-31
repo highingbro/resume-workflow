@@ -18,6 +18,8 @@ _SYNONYMS = [
     ["master s degree", "masters degree", "master s", "masters", "master of science", "ms", "m s", "msc", "graduate degree master s",
      "master of science m s", "master of science ms", "master s degree or equivalent"],
     ["bachelor s degree", "bachelors degree", "bachelor s", "bachelors", "bachelor of science", "bs", "b s", "bsc"],
+    ["mobile", "mobile phone", "mobile device", "cell", "cell phone", "cellular", "cellular phone", "personal mobile", "personal mobile phone",
+     "personal cell", "personal cell phone", "home cellular", "home mobile"],
     ["male", "man"], ["female", "woman"],
     ["i am not a protected veteran", "i am not a veteran", "not a veteran", "no i am not a veteran", "no i am not a protected veteran"],
     ["no i do not have a disability", "no i don t have a disability", "i do not have a disability", "i don t have a disability",
