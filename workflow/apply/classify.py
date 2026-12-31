@@ -19,13 +19,14 @@ COMPANY = "<company>"
 CHOICE = frozenset({"select", "radio", "checkbox"})
 TEXT = frozenset({"text"})
 
+_SALARY = r"\b(salary|compensation expectations?|pay expectations?|(desired|expected) (hourly |annual )?(pay|wage)( rate)?|(desired|expected) (hourly )?rate)\b"
 # 正则: (引用, 允许的字段类型)。敏感规则最先匹配。解析时 email、tel、url 都记成 text，多选下拉框记成 select
 SENSITIVE = {
     r"\bgender\b": ("preset.eeo.gender", CHOICE),
     r"\b(race|racial|ethnicity|ethnic|hispanic|latino)\b": ("preset.eeo.race", CHOICE),
     r"\bveteran\b": ("preset.eeo.veteran", CHOICE),
     r"\bdisabilit(y|ies)\b": ("preset.eeo.disability", CHOICE),
-    r"\b(salary|compensation expectations?|pay expectations?)\b": ("preset.salary", CHOICE | TEXT),
+    _SALARY: ("preset.salary", CHOICE | TEXT),
     r"\b(authori[sz]ed to work|work authori[sz]ation|legally (able|eligible) to work)\b": ("preset.work_auth", CHOICE),
     r"\b(sponsorship|visa|immigration)\b": ("preset.sponsorship", CHOICE),
 }
@@ -71,7 +72,8 @@ _PREVIOUS_MAX = 200
 # 预设是按「你需要担保吗」「你可以合法工作吗」来写的。反着问、有附加条件、问具体是哪种身份的，不能套用
 _OTHER_WORDING = re.compile(r"\bwithout\b|\bnot\b|n['’]t\b|\bpermanent|\bunrestricted\b|\btemporar|^(if|what|which)\b", re.I)
 # 「你需要担保或工作授权才能合法工作吗」：两个词都出现，但问的只是要不要担保
-_NEEDS_SPONSORSHIP = re.compile(r"^(will|do|would) you\b(?!.*\b(authori[sz]ed|able|eligible) to work\b).{0,40}\b(require|need)\b.{0,40}\bsponsorship\b", re.I)
+# 「……才能被授权工作」（in order to be authorized to work）也是；「或者你已经有工作授权吗」是另一个问题，不算
+_NEEDS_SPONSORSHIP = re.compile(r"^(will|do|would) you\b(?!.*(?<!to be )(?<!to be legally )\b(authori[sz]ed|able|eligible) to work\b).{0,40}\b(require|need)\b.{0,40}\bsponsorship\b", re.I)
 # 身份、法律状态这类个人信息：不管 LLM 用不用得了，都由我回答，只存本机。前一组任何题型都算；后一组在选择题里有预设，这里只管文本框
 _STATUS = re.compile(r"\bcitizen(s|ship)?\b|\bnationalit(y|ies)\b|\bnational origin\b|\bforeign national\b|\bexport[- ]controls?\b|\bitar\b|"
                      r"\b(security|government|secret) clearances?\b|\bpronouns?\b|\bsexual orientation\b|\btransgender\b|\blgbt|"
@@ -138,7 +140,9 @@ def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | Non
             return "basic", None
         if _STATUS.search(whole) or _STATUS_IN_TEXT.search(whole):
             return "sensitive", None
-    if kind == "textarea":                       # 大段文本框不会是基本信息或敏感题
+    if kind == "textarea" and len(text.split()) <= _BASIC_MAX_WORDS and re.search(_SALARY, text, re.I):
+        return "sensitive", "preset.salary"
+    if kind == "textarea":                       # 其他大段文本框不会是基本信息或敏感题
         return ("open", None) if OPEN.search(text) and not _FOLLOW_UP.search(text) and not SOURCE.search(text) else None
     hits = [ref for pattern, (ref, kinds) in SENSITIVE.items() if kind in kinds and re.search(pattern, text, re.I)]
     if hits:                                     # 「不需要担保就能合法工作吗」同时问两件事，不能套用其中一个预设

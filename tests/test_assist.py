@@ -151,9 +151,9 @@ def test_it_only_listens_on_this_computer(service):
 
 def test_only_the_fields_on_the_page_are_given(service, capsys):
     ids = ["address--city", "address--countryRegion", "phoneNumber--phoneNumber", "phoneNumber--phoneType", "source--source", "personalInfoUS--gender"]
-    assert ask(service, "/fill", {"fields": ids, "sections": []}) == {"sections": {}, "instead": {}, "more": None, "fields": {
+    assert ask(service, "/fill", {"fields": ids, "sections": []}) == {"sections": {}, "more": None, "fields": {
         "address--city": "Springfield", "address--countryRegion": "Illinois", "phoneNumber--phoneNumber": "5550100142", "phoneNumber--phoneType": "Mobile"}}
-    assert ask(service, "/fill", {}) == {"fields": {}, "sections": {}, "instead": {}, "more": None}
+    assert ask(service, "/fill", {}) == {"fields": {}, "sections": {}, "more": None}
     printed = capsys.readouterr().out
     assert "4 个字段" in printed and "Springfield" not in printed and "555" not in printed
 
@@ -166,9 +166,9 @@ def test_jobs_and_schools_come_in_order(service):
              "endDate": ["7", "2026"], "roleDescription": "• Built a robot.\n• Fed the robot."},
             {"companyName": "Initech", "jobTitle": "Clerk", "currentlyWorkHere": True, "startDate": ["3", "2024"]}],
         "education": [
-            {"schoolName": "Springfield State University", "school": "Springfield State University", "degree": "Master's", "fieldOfStudy": "Statistics",
+            {"instead": {"school": [], "fieldOfStudy": []}, "schoolName": "Springfield State University", "school": "Springfield State University", "degree": "Master's", "fieldOfStudy": "Statistics",
              "firstYearAttended": ["2025"], "lastYearAttended": ["2027"]},
-            {"schoolName": "Shelbyville College", "school": "Shelbyville College", "degree": "Bachelor's Degree", "fieldOfStudy": "Physics",
+            {"instead": {"school": [], "fieldOfStudy": []}, "schoolName": "Shelbyville College", "school": "Shelbyville College", "degree": "Bachelor's Degree", "fieldOfStudy": "Physics",
              "firstYearAttended": ["2021"], "lastYearAttended": ["2025"]}],
         "websites": [{"url": "https://github.com/jquark"}]}
 
@@ -177,6 +177,8 @@ def test_jobs_and_schools_come_in_order(service):
     ("Master's", ["Select One", "Bachelor's Degree", "Master's Degree"], "Master's Degree"),
     ("United States", ["Canada (+1)", "United States of America (+1)"], "United States of America (+1)"),
     ("Statistics", ["Computer Science", "Mathematics and Statistics"], None),
+    ("Bachelor of Science", ["Bachelor of Arts (B.A.)", "Bachelor of Science (B.S.)", "Master of Science (M.S.)"], "Bachelor of Science (B.S.)"),
+    ("Master's", ["Bachelor of Science (B.S.)", "Master of Arts (M.A.)", "Master of Science (M.S.)"], "Master of Science (M.S.)"),
     ("Mobile", ["Home", "Home Cellular", "Work"], "Home Cellular"),
     ("White (Not Hispanic or Latino)", ["Hispanic or Latino (United States of America)", "White (Not Hispanic or Latino) (United States of America)"],
      "White (Not Hispanic or Latino) (United States of America)"),
@@ -279,8 +281,14 @@ def test_pages_arriving_together_are_all_kept(service):
     assert all(f"## {s}" in text for s in steps)
 
 
-def test_a_missing_major_can_have_my_own_alternatives(service):
+def test_other_ways_to_write_a_school_and_a_major(service):
     path = config.PROFILE_PATH
-    path.write_text(path.read_text(encoding="utf-8").replace("  major: Statistics\n", "  major: Statistics\n  major_alternatives: [Mathematics, Other]\n"), encoding="utf-8")
-    assert ask(service, "/fill", {"sections": ["education"]})["instead"] == {"fieldOfStudy": ["Mathematics", "Other"]}
-    assert ask(service, "/fill", {"sections": ["websites"]})["instead"] == {}
+    text = path.read_text(encoding="utf-8").replace("  major: Statistics\n", "  major: Statistics\n  major_alternatives: [Mathematics, Other]\n")
+    path.write_text(text.replace("school: Shelbyville College", "school: The Shelbyville College"), encoding="utf-8")
+    now, before = ask(service, "/fill", {"sections": ["education"]})["sections"]["education"]
+    assert now["instead"] == {"school": [], "fieldOfStudy": ["Mathematics", "Other"]}
+    assert before["instead"]["school"] == ["Shelbyville College"] and before["school"] == "The Shelbyville College"      # 只给这一段用
+
+
+def test_an_email_field_is_filled_where_there_is_one(service):
+    assert ask(service, "/fill", {"fields": ["emailAddress--emailAddress"]})["fields"] == {"emailAddress--emailAddress": "jordan.quark@example.com"}

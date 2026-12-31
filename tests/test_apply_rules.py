@@ -78,9 +78,17 @@ def test_presets_are_not_used_for_other_wordings(label):
     assert by_rule(label, "select", "Acme") == ("sensitive", None)
 
 
+@pytest.mark.parametrize("label, kind, ref", [
+    ("What is your desired hourly pay rate?", "textarea", "preset.salary"), ("Expected wage", "text", "preset.salary"), ("Desired rate", "text", "preset.salary"),
+    ("Is the desired rate of growth something that you would want to change here?", "textarea", None)])
+def test_pay_questions_in_other_words(label, kind, ref):
+    assert by_rule(label, kind, "Acme") == (("sensitive", ref) if ref else None)
+
+
 @pytest.mark.parametrize("label", [
     "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?",
     "Will you now or in the future require visa sponsorship or work authorization to maintain legal employment authorized status?",
+    "Will you now or in the future require sponsorship in order to be authorized to work in the country in which the job is located?",
     "Do you require employment authorization sponsorship now or in the future?", "Do you need immigration sponsorship?"])
 def test_the_usual_sponsorship_question_uses_the_preset(label):
     assert by_rule(label, "select", "Acme") == ("sensitive", "preset.sponsorship")

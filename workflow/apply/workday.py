@@ -34,6 +34,7 @@ def _digits(phone: str) -> str:
 def fields(profile: Profile, ids: list[str]) -> dict[str, str]:
     """当前页这些字段的值。没有值、认不出的都不在结果里。"""
     found = {i: profile.value(_SINGLE[i]) for i in ids if i in _SINGLE}
+    found |= {i: profile.value("profile.email") for i in ids if i.startswith("emailAddress--")}      # 多数公司直接用账号的邮箱，没有这一栏
     if state := found.get("address--countryRegion"):
         found["address--countryRegion"] = options.STATES.get(state.upper(), state)
     if phone := found.get("phoneNumber--phoneNumber"):
@@ -68,20 +69,20 @@ def work(profile: Profile) -> list[dict]:
 
 
 def education(profile: Profile) -> list[dict]:
-    """学历，现在的学校在前面。学校这一栏有的公司是文本框，有的要搜索，两种编号都给。"""
+    """学历，现在的学校在前面。学校这一栏有的公司是文本框，有的要搜索，两种编号都给。
+
+    instead 是选项里没有时换着试的：学校去掉开头的 The；专业用我自己定的备选（major_alternatives），不是程序猜的。
+    """
+    others = profile.data["profile"].get("major_alternatives")
+    majors = [str(o) for o in others if str(o).strip()] if isinstance(others, list) else []
     result = []
     for prefix in ["profile", *(f"profile.previous_education.{i}" for i in range(len(profile.data["profile"].get("previous_education") or [])))]:
         value = lambda key: profile.value(f"{prefix}.{key}")                     # noqa: B023, E731
         school, start, end = value("school"), _month(value("enroll_date")), _month(value("grad_date"))
-        result.append(_present({"schoolName": school, "school": school, "degree": value("degree"), "fieldOfStudy": value("major"),
+        shorter = [school[4:]] if school and school.lower().startswith("the ") else []
+        result.append(_present({"instead": {"school": shorter, "fieldOfStudy": majors}, "schoolName": school, "school": school, "degree": value("degree"), "fieldOfStudy": value("major"),
                                 "gradeAverage": value("gpa"), "firstYearAttended": start and start[1:], "lastYearAttended": end and end[1:]}))
     return [item for item in result if item.get("schoolName")]
-
-
-def instead(profile: Profile) -> dict[str, list[str]]:
-    """网站的选项里没有我的专业时，按这个顺序换着选。是我自己定的，不是程序猜的。"""
-    others = profile.data["profile"].get("major_alternatives") or []
-    return {"fieldOfStudy": [str(o) for o in others if str(o).strip()]} if isinstance(others, list) and others else {}
 
 
 SECTIONS = {
@@ -93,5 +94,4 @@ SECTIONS = {
 
 def page(profile: Profile, ids: list[str], sections: list[str]) -> dict:
     """插件要的这一页的全部内容。只返回页面上真有的字段和段落。"""
-    return {"fields": fields(profile, ids), "sections": {name: SECTIONS[name](profile) for name in sections if name in SECTIONS},
-            "instead": instead(profile) if "education" in sections else {}}
+    return {"fields": fields(profile, ids), "sections": {name: SECTIONS[name](profile) for name in sections if name in SECTIONS}}

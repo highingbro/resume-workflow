@@ -285,7 +285,7 @@ function sameEntry(a, b) {
   return x !== "" && y !== "" && (x.includes(y) || y.includes(x));
 }
 
-async function fillSection(name, entries, instead, ask, replace, stopped) {
+async function fillSection(name, entries, ask, replace, stopped) {
   const results = [];
   const used = new Set();
   const places = entries.map((entry) => {
@@ -317,10 +317,11 @@ async function fillSection(name, entries, instead, ask, replace, stopped) {
       results.push({ id: name, label: entry[KEY[name][0]], state: "failed", why: "不认识这一段的字段", seen: idsIn(sectionOf(name)) });
       continue;
     }
-    for (const [given, value] of Object.entries(entry)) {
+    const { instead = {}, ...values } = entry; // instead：选项里没有时换着试的
+    for (const [given, value] of Object.entries(values)) {
       const key = name === "websites" ? keysOf(panel, name)[0] : given;
       if (stopped()) break;
-      const result = await setField(`${panel}--${key}`, instead[key] ? { value, instead: instead[key] } : value, ask, replace);
+      const result = await setField(`${panel}--${key}`, instead[key]?.length ? { value, instead: instead[key] } : value, ask, replace);
       if (result) results.push({ ...result, label: `${i + 1}. ${result.label}` });
     }
   }
@@ -429,7 +430,7 @@ async function fillPage(ask, { replace, stopped, say }) {
     results.push(await setField(id, wanted.fields[id], ask, replace));
   }
   for (const [name, entries] of Object.entries(wanted.sections)) {
-    if (!stopped()) results.push(...(await fillSection(name, entries, wanted.instead ?? {}, ask, replace, stopped)));
+    if (!stopped()) results.push(...(await fillSection(name, entries, ask, replace, stopped)));
   }
   if (!stopped()) results.push(await uploadResume(ask));
   let note = "";
