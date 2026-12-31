@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- 虚构的 Workday 申请页，按常见的结构写的，第 0 阶段拿到真实结构后再改。SECRET 开头的都是「我填的内容」，不该被记下来。 -->
+<html lang="en">
+<body>
+<header><button data-automation-id="utilityButtonAccount" aria-label="SECRET-account@example.com">SECRET-account@example.com</button></header>
+<main>
+  <ol><li data-automation-id="progressBarActiveStep" aria-current="step">My Information</li><li>My Experience</li></ol>
+  <h2>My Information</h2>
+  <div><div><div data-automation-id="formField-firstName">
+    <label for="name--first">First Name*</label><input id="name--first" name="firstName" type="text" aria-required="true" value="SECRET-first">
+  </div></div></div>
+  <div data-automation-id="formField-state">
+    <label for="address--state">State</label>
+    <button id="address--state" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="State SECRET-state Required">SECRET-state</button>
+  </div>
+  <div data-automation-id="formField-school">
+    <label for="school">School</label><input id="school" placeholder="Search">
+    <ul role="listbox" data-automation-id="selectedItemList"><li role="option" data-automation-id="selectedItem" aria-label="SECRET-school, press delete">SECRET-school</li>
+      <li role="option" data-automation-id="selectedItem">SECRET-other</li></ul>
+  </div>
+  <fieldset><legend>Have you worked here before?</legend>
+    <input type="radio" id="yes" name="before" checked><label for="yes">Yes</label><input type="radio" id="no" name="before"><label for="no">No</label></fieldset>
+  <label><input type="checkbox" checked> I have a preferred name</label>
+  <div data-automation-id="file-upload-item"><span>SECRET-resume.pdf</span><button aria-label="Delete SECRET-resume.pdf"></button></div>
+  <input type="file" style="display:none">
+  <textarea id="why">SECRET-essay</textarea>
+  <button data-automation-id="pageFooterNextButton">Save and Continue</button>
+  <a href="https://www.workday.com/en-us/legal/site-terms.html?x=SECRET-query">Terms</a>
+</main>
+<script>
+  window.clicks = [];
+  document.addEventListener("click", (e) => { if (e.target.closest("main")) window.clicks.push(e.target.id || e.target.tagName) });
+  const state = document.getElementById("address--state");
+  state.addEventListener("click", () => {
+    state.setAttribute("aria-expanded", "true");
+    const list = document.createElement("ul");
+    list.setAttribute("role", "listbox");
+    for (const name of ["Alabama", "Illinois", "Ohio"]) list.append(Object.assign(document.createElement("li"), { role: "option", textContent: name }));
+    document.body.append(list);
+    setTimeout(() => { list.remove(); state.setAttribute("aria-expanded", "false") }, 800);
+  });
+</script>
+</body>
+</html>

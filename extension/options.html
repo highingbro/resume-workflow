@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>设置口令</title>
+<style>
+  body { font: 15px/1.6 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; }
+  input { width: 100%; box-sizing: border-box; padding: .5rem; font: inherit; }
+  button { margin-top: .75rem; padding: .4rem 1rem; font: inherit; }
+</style>
+<h1>设置口令</h1>
+<ol>
+  <li>在项目文件夹里运行 <code>python -m workflow.assist</code>，让它一直开着。</li>
+  <li>打开 <code>local/assist/token.txt</code>，把里面的内容贴到下面。</li>
+</ol>
+<label for="token">口令</label>
+<input id="token" type="password" autocomplete="off">
+<button id="save">保存并测试连接</button>
+<p id="status" role="status"></p>
+<script src="options.js"></script>
+</html>
