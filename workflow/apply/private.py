@@ -17,6 +17,7 @@ from workflow.apply.profile import Profile, children
 # 学历和工作经历那两段里答过的（比如专业选了哪一项），和学校、公司一样是普通内容
 _ABOUT_BACKGROUND = re.compile(r"preset\.custom\.(education|employment)_")
 _NAMES = {"profile.first_name", "profile.last_name", "profile.preferred_first_name"}
+_IDENTIFYING = {"profile.full_name", "profile.address_line1"}
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ def secrets(profile: Profile) -> list[Secret]:
         phone = len(digits) >= 10 and not re.search(r"[A-Za-z/@]", value)
         # 电话可能换了写法：只比后十位数字，中间允许有空格、括号和横线
         body = r"\D{0,3}".join(digits[-10:]) if phone else _words(value)
-        identifying = phone or ref == "profile.full_name" or any(mark in value for mark in "@/\\")
+        identifying = phone or ref in _IDENTIFYING or any(mark in value for mark in "@/\\")
         private = ref in _NAMES or (ref.startswith("preset.") and not _ABOUT_BACKGROUND.match(ref))
         level = "identifying" if identifying else "private" if private else "common"
         result.append(Secret(ref, re.compile(body, re.I), level))

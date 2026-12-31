@@ -76,8 +76,8 @@ def fits(value: str, options: list[str], multi: bool = False) -> bool:
 
 def match(value: str, options: list[str]) -> str | None:
     """返回对应的那个选项的原文；没有、或者分不清是哪个，返回 None。"""
-    # 电话区号的国家列表写成「United States +1」
-    wanted, names = norm(value), {o: norm(re.sub(r"\s*\+\d[\d\s-]*$", "", o)) for o in options}
+    # 电话区号的国家列表写成「United States +1」或「United States of America (+1)」
+    wanted, names = norm(value), {o: norm(re.sub(r"\s*\(?\+\d[\d\s-]*\)?$", "", o)) for o in options}
     accepted = [{wanted}, {norm(d) for d in _dates(value)}]
     if wanted in _GROUP:
         accepted.append(set(_SYNONYMS[_GROUP[wanted]]))

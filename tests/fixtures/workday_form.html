@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- 虚构的 Workday 申请表。字段编号、控件结构按第 0 阶段在真实页面上记录的写；行为模仿 React：输入框的内容由脚本里的 state 决定，
+     没有收到 input 事件的改动会被改回去。按网址最后一段显示不同的页：info、experience、upload。 -->
+<html lang="en">
+<body>
+<main></main>
+<script>
+const state = {}, touched = window.touched = [];
+const page = location.pathname.split("/").pop();
+const preset = window.preset = JSON.parse(new URLSearchParams(location.search).get("have") ?? "{}");
+const html = (text) => Object.assign(document.createElement("template"), { innerHTML: text }).content.firstElementChild;
+const box = (id, inner) => `<div data-automation-id="formField-${id.split("--").pop()}" data-fkit-id="${id}">${inner}</div>`;
+const label = (id, text) => `<label for="${id}">${text}</label>`;
+const text = (id, name, tag = "input") => box(id, label(id, name) + (tag === "input" ? `<input id="${id}" type="text">` : `<textarea id="${id}"></textarea>`));
+const drop = (id, name) => box(id, `${label(id, name)}<div><button id="${id}" type="button" aria-haspopup="listbox" aria-expanded="false">Select One</button><input type="text" hidden></div>`);
+const find = (id, name) => box(id, `${label(id, name)}<div data-automation-id="multiSelectContainer"><input id="${id}" placeholder="Search" data-uxi-widget-type="selectinput">
+  <ul role="listbox" data-automation-id="selectedItemList"></ul></div>`);
+const part = (id, name) => `<div data-automation-id="dateSection${name}-display">${name === "Month" ? "MM" : "YYYY"}</div>
+  <input id="${id}-${name}" role="spinbutton" data-automation-id="dateSection${name}-input" aria-label="${name}">`;
+const date = (id, name) => box(id, `<fieldset><legend>${name}</legend><div role="group" data-automation-id="dateInputWrapper">${part(id, "Month")}/${part(id, "Year")}</div></fieldset>`);
+const section = (name, inner, add) => `<div role="group" aria-labelledby="${name}-section"><h4>${name}</h4>${inner}<button type="button" data-automation-id="add-button" data-add="${add}">Add</button></div>`;
+
+const COUNTRIES = ["Select One", "Canada", "United States of America"], STATES = ["Select One", "Illinois", "Indiana"];
+const CHOICES = { "country--country": COUNTRIES, "address--countryRegion": STATES, "phoneNumber--phoneType": ["Select One", "Landline", "Mobile"], degree: ["Select One", "Bachelor's Degree", "Master's Degree"] };
+const MAJORS = ["Computer Science", "Physics", "Statistics"];
+const HTML = {
+  info: () => drop("country--country", "Country*") + text("name--legalName--firstName", "First Name*") + text("name--legalName--lastName", "Last Name*")
+    + text("address--addressLine1", "Address Line 1*") + text("address--city", "City*") + drop("address--countryRegion", "State*") + text("address--postalCode", "Postal Code*")
+    + drop("phoneNumber--phoneType", "Phone Device Type*") + text("phoneNumber--phoneNumber", "Phone Number*") + text("phoneNumber--extension", "Phone Extension")
+    + box("previousWorker--candidateIsPreviousWorker", `<fieldset><legend>Have you worked here before?*</legend><input type="radio" name="w" id="w1"><label for="w1">Yes</label></fieldset>`)
+    + `<input type="checkbox" data-automation-id="phone-sms-opt-in">`,
+  experience: () => section("Work-Experience", "", "workExperience") + section("Education", "", "education") + section("Websites", "", "websites")
+    + box("resumeAttachments--attachments", `<label>Upload a file*</label><div id="upload"><input type="file" multiple style="display:none"></div>`)
+    + text("socialNetworkAccounts--linkedInAccount", "optional: Please enter Linkedin profile URL"),
+  upload: () => `<div data-automation-id="applyFlowAutoFillPage"><div data-automation-id="formField-"><div id="upload"><input type="file"></div></div></div>`,
+};
+const PANEL = {
+  workExperience: (p) => text(`${p}--jobTitle`, "Job Title*") + text(`${p}--companyName`, "Company*") + text(`${p}--location`, "Location")
+    + box(`${p}--currentlyWorkHere`, `${label(p, "I currently work here")}<input type="checkbox">`) + date(`${p}--startDate`, "From*") + date(`${p}--endDate`, "To*")
+    + text(`${p}--roleDescription`, "Role Description", "textarea"),
+  education: (p) => text(`${p}--schoolName`, "School or University*") + drop(`${p}--degree`, "Degree*") + find(`${p}--fieldOfStudy`, "Field of Study") + text(`${p}--gradeAverage`, "Overall Result (GPA)"),
+  websites: (p) => text(`${p}--url`, "URL*"),
+};
+let number = 200;
+function addPanel(name, values = {}) {
+  const p = `${name}-${number++}`;
+  const add = document.querySelector(`[data-add=${name}]`);
+  add.before(html(`<div role="group"><div data-fkit-id="${p}--null">${PANEL[name](p)}</div></div>`));
+  for (const [key, value] of Object.entries(values)) state[`${p}--${key}`] = value;
+}
+
+document.querySelector("main").innerHTML = `<ol><li data-automation-id="progressBarActiveStep">${page}</li></ol>${HTML[page]()}
+  <div data-automation-id="pageFooter"><button data-automation-id="pageFooterBackButton">Back</button><button data-automation-id="pageFooterNextButton">Save and Continue</button></div>`;
+for (const [name, list] of Object.entries(preset)) Array.isArray(list) ? list.forEach((values) => addPanel(name, values)) : (state[name] = list);
+
+// 「重新渲染」：页面上显示的永远是 state 里的内容
+setInterval(() => {
+  for (const input of document.querySelectorAll("input[type=text]:not([hidden]), textarea, input[role=spinbutton]")) {
+    const value = state[input.id] ?? "";
+    if (input.value !== value) input.value = value;
+    if (input.role === "spinbutton" && value) input.previousElementSibling.textContent = value;
+  }
+  for (const button of document.querySelectorAll("button[aria-haspopup]")) button.textContent = state[button.id] ?? "Select One";
+}, 40);
+document.addEventListener("input", (e) => {
+  if (e.target.id === "address--city" && !e.isTrusted) return;                 // 这一栏只认真正的输入
+  if (e.target.type !== "file") state[e.target.id] = e.target.value;
+});
+document.addEventListener("click", (e) => {
+  const target = e.target.closest("button, input[type=checkbox], input[type=radio]");
+  if (!target) return;
+  if (target.closest("[data-automation-id=pageFooter]") || target.dataset.automationId === "phone-sms-opt-in") touched.push(target.dataset.automationId);
+  if (target.dataset.add) setTimeout(() => addPanel(target.dataset.add), 100);
+  if (target.hasAttribute("aria-haspopup")) toggle(target);
+  if (target.closest("[data-fkit-id$=currentlyWorkHere]")) target.closest("[data-fkit-id$='--null']").querySelector("[data-fkit-id$=endDate]")?.remove();
+});
+function toggle(button) {
+  const open = document.getElementById("list-" + button.id);
+  if (open) return open.remove();
+  setTimeout(() => {
+    button.setAttribute("aria-controls", "list-" + button.id);
+    const list = html(`<ul role="listbox" id="list-${button.id}"></ul>`);
+    for (const name of CHOICES[button.id] ?? CHOICES[button.id.split("--").pop()]) {
+      const item = html(`<li role="option">${name}</li>`);
+      item.addEventListener("click", () => { list.remove(); setTimeout(() => { state[button.id] = name }, 60) });
+      list.append(item);
+    }
+    document.body.append(list);
+  }, 120);
+}
+document.addEventListener("keydown", (e) => {
+  if (!e.target.matches("[data-uxi-widget-type=selectinput]")) return;
+  document.querySelector("[data-automation-id=activeListContainer]")?.remove();
+  if (e.key !== "Enter") return;
+  const list = html(`<div role="listbox" data-automation-id="activeListContainer"><div role="option">Partial List (First 500 Entries)</div><div role="option">All</div></div>`);
+  document.body.append(list);                                                  // 先是搜索前的内容，过一会儿才换成结果
+  setTimeout(() => {
+    list.replaceChildren(...MAJORS.filter((m) => m.toLowerCase().includes(e.target.value.toLowerCase())).map((name) => {
+      const item = html(`<div role="option" data-automation-id="menuItem"><div data-automation-id="promptLeafNode"><input type="radio">${name}</div></div>`);
+      item.querySelector("input").addEventListener("click", () => {
+        list.remove();
+        e.target.value = "";
+        e.target.parentElement.querySelector("ul").append(html(`<li><div role="option" data-automation-id="selectedItem"><p>${name}</p></div></li>`));
+      });
+      return item;
+    }));
+  }, 200);
+});
+document.addEventListener("change", (e) => {
+  if (e.target.type !== "file" || !e.target.files.length) return;
+  window.uploaded = e.target.files[0].name + ":" + e.target.files[0].size;
+  setTimeout(() => { document.getElementById("upload").innerHTML = `<div data-automation-id="file-upload-item"><div data-automation-id="file-upload-successful">Successfully Uploaded!</div></div>` }, 200);
+});
+window.state = state;
+</script>
+</body>
+</html>

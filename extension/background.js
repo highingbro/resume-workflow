@@ -2,7 +2,7 @@
 // Chrome 不让网页里的脚本访问本机地址，插件后台可以；口令也只有后台和设置页读得到，页面和 content.js 都接触不到。
 
 const SERVICE = "http://127.0.0.1:8765";
-const PATHS = ["/hello", "/record"];
+const PATHS = ["/hello", "/fill", "/match", "/resume", "/record", "/report"];
 
 chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());

@@ -1,48 +1,97 @@
-// 页面右边的小面板。只在我点按钮时读页面；不点「下一页」和「提交」，页面上有密码框时不工作。
+// 页面右边的小面板。只在我点按钮时读和填；不点「下一页」和「提交」，页面上有密码框时不工作。
 
 (() => {
   const host = document.createElement("div");
   const root = host.attachShadow({ mode: "closed" }); // 和页面的样式互不影响
   root.innerHTML = `
     <style>
-      div { position: fixed; right: 12px; top: 40%; z-index: 2147483647; width: 190px; padding: 10px; border-radius: 8px;
-            font: 13px/1.5 system-ui, sans-serif; color: #1a1a1a; background: #fff; border: 1px solid #999; box-shadow: 0 2px 8px #0003; }
-      button { width: 100%; padding: 6px; font: inherit; cursor: pointer; }
-      p { margin: 6px 0 0; }
+      div { position: fixed; right: 12px; top: 40%; z-index: 2147483647; width: 210px; max-height: 50vh; overflow: auto; padding: 10px;
+            border-radius: 8px; font: 13px/1.5 system-ui, sans-serif; color: #1a1a1a; background: #fff; border: 1px solid #999; box-shadow: 0 2px 8px #0003; }
+      button { width: 100%; padding: 6px; margin-bottom: 6px; font: inherit; cursor: pointer; }
+      button[hidden] { display: none; }
+      #record { padding: 2px; font-size: 12px; }
+      p { margin: 0; white-space: pre-line; }
     </style>
-    <div><button>记录这一页</button><p role="status"></p></div>`;
-  const button = root.querySelector("button");
+    <div><button id="fill">填这一页</button><button id="replace" hidden></button><button id="record">记录页面结构</button><p role="status"></p></div>`;
+  const [fill, replace, record] = root.querySelectorAll("button");
   const status = root.querySelector("p");
-  const IDLE = "填完这一页、点下一页之前，点一下。只记字段结构，不记内容。";
+  const IDLE = "只填空着的，填完请逐项检查。";
   const PASSWORD = "这一页有密码框，插件不工作。";
+  const MISSING = "这一页没有我能填的，请自己填。";
 
   let last = "";
+  let busy = false;
+  const where = () => location.pathname + document.querySelector(STEP)?.textContent;
+
   function refresh() {
     if (!host.isConnected) document.body.append(host);
     const locked = hasPassword();
-    const page = locked ? PASSWORD : location.pathname + document.querySelector(STEP)?.textContent;
+    const page = locked ? PASSWORD : where();
     if (page !== last) {
       opened.clear(); // 换了一页，上一页打开过的列表不算
       status.textContent = locked ? PASSWORD : IDLE;
-      button.disabled = locked;
+      replace.hidden = true;
       last = page;
     }
+    for (const button of [fill, replace, record]) button.disabled = locked || busy;
     noteOpenLists();
   }
 
-  button.addEventListener("click", async (event) => {
-    if (!event.isTrusted || hasPassword()) return; // 只认我自己点的
+  async function ask(path, body) {
+    try {
+      return await chrome.runtime.sendMessage({ path, body });
+    } catch {
+      return { error: "插件刚更新过，这个页面要刷新后才能用（没保存的内容会丢，先点页面上的保存）。" };
+    }
+  }
+
+  const listed = (title, items) => (items.length ? `\n${title}：${items.join("、")}` : "");
+
+  async function run(replacing) {
+    const page = where();
+    const { error, results, left } = await fillPage(ask, { replace: replacing, stopped: () => hasPassword() || where() !== page });
+    if (error) return error;
+    if (where() !== page) return "翻页了，已经停下。";
+    const of = (state) => results.filter((r) => r.state === state);
+    const different = of("different");
+    replace.hidden = !different.length;
+    replace.textContent = `换成资料里的（${different.length} 处）`;
+    if (results.length) {
+      ask("/report", { host: location.hostname, step: clean(document.querySelector(STEP)?.textContent), results: results.map(({ id, state, why }) => ({ id, state, why })) });
+    }
+    return (results.length ? `填好 ${of("filled").length} 处，本来就对 ${of("same").length} 处。` : MISSING)
+      + listed("和资料不一样，没动", different.map((r) => r.label))
+      + listed("没填上", of("failed").map((r) => `${r.label}（${r.why}）`))
+      + listed("还要你填", left.filter((label) => !of("failed").some((r) => r.label.replace(/^\d+\. /, "") === label)));
+  }
+
+  function onClick(button, waiting, work) {
+    button.addEventListener("click", async (event) => {
+      if (!event.isTrusted || busy || hasPassword()) return; // 只认我自己点的
+      busy = true;
+      status.textContent = waiting;
+      refresh();
+      let answer;
+      try {
+        answer = await work();
+      } catch {
+        answer = "出错了，已经停下。填好的内容还在，请检查后继续自己填。";
+      }
+      busy = false;
+      last = hasPassword() ? PASSWORD : where();
+      refresh();
+      status.textContent = answer;
+    });
+  }
+
+  onClick(fill, "正在填……", () => run(false));
+  onClick(replace, "正在改……", () => run(true));
+  onClick(record, "正在记录……", async () => {
     host.remove(); // 面板不算页面的一部分
     const page = readPage();
     document.body.append(host);
-    status.textContent = "正在记录……";
-    let answer;
-    try {
-      answer = await chrome.runtime.sendMessage({ path: "/record", body: page });
-    } catch {
-      answer = { error: "插件刚更新过，这个页面要刷新后才能用（没保存的内容会丢，先点页面上的保存）。" };
-    }
-    status.textContent = answer.error ?? `已记录：${page.step || "这一页"}，${page.controls} 个控件，${page.lists.length} 个下拉列表。`;
+    const answer = await ask("/record", page);
+    return answer.error ?? `已记录：${page.step || "这一页"}，${page.controls} 个控件，${page.lists.length} 个下拉列表。`;
   });
 
   let timer;
