@@ -309,7 +309,7 @@ def test_early_endings(db_conn, graph, site, llm):
         t.execute("insert into applications (company, role) values ('Acme Inc.', 'Intern 5')")
     t.close()
     assert status(5) == ("abandoned", None)
-    _, waiting = queue(db_conn, 6, platform="ashby")
+    _, waiting = queue(db_conn, 6, platform="lever")
     assert not worker.step(db_conn, graph) and run(db_conn, waiting)["status"] == "queued"         # 还没有填表代码的平台不认领
 
 

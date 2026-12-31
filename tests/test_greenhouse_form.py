@@ -164,7 +164,8 @@ def closes(page, after=0):
     return marked
 
 
-def submit_and_wait(page, query, *, after=lambda note: None, marked=lambda: False, remind_after=60):
+def submit_and_wait(page, query, *, after=lambda note: None, marked=None, remind_after=60):
+    marked = marked or closes(page, 5)                                              # 认不出结果时会一直等，过一会儿关掉窗口，让测试失败而不是卡住
     posts, notes = base.Posts(greenhouse.is_submission), []
     posts.watch(page)
     opened(page, query)

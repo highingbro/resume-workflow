@@ -132,9 +132,23 @@ def _rejections(text: str) -> Counter[str]:
     return Counter(m[0].lower() for m in _REJECTED.finditer(text))
 
 
+def same_form(planned: list[dict], current: list[dict]) -> bool:
+    """字段、标签、类型、是否必填和选项都没变才算同一张表。"""
+    def key(fields: list[dict]) -> list[tuple]:
+        return sorted((f["field_id"], f["label"], f["type"], bool(f["required"]), tuple(f["options"])) for f in fields)
+    return key(planned) == key(current)
+
+
+def same_text(wanted: str, shown: str) -> bool:
+    """文本框填完读回来核对。电话会被自动加上空格和括号，只比数字和字母的末尾。"""
+    return re.sub(r"\W", "", shown).endswith(re.sub(r"\W", "", wanted)[-10:])
+
+
 def wait_for_submission(page: Page, posts: Posts, *, remind_after: float, marked: Callable[[], bool], attention: Callable[[str | None], None],
-                        form_present: Callable[[], bool]) -> Outcome:
+                        form_present: Callable[[], bool], confirmed: Callable[[], bool] = lambda: False,
+                        refused: Callable[[], str | None] = lambda: None) -> Outcome:
     """填好之后等我检查并点提交，直到看到结果或者我关掉窗口。marked 是界面上的「已提交」按钮，attention 把要我处理的提醒显示在界面上。
+    confirmed 和 refused 是平台自己的成功、拒收标志，有的话比认文字可靠。
 
     等久了只提醒，不关窗口：我可能正在补写内容。
     """
@@ -151,7 +165,7 @@ def wait_for_submission(page: Page, posts: Posts, *, remind_after: float, marked
             sent = posts.statuses(started)
             challenge = visible_challenge(page)
             text = page_text(page)
-            url = page.url
+            url, success, why = page.url, confirmed(), refused()
         except PlaywrightError:
             if marked():
                 return Outcome("submitted", "我在界面上确认的")
@@ -160,9 +174,11 @@ def wait_for_submission(page: Page, posts: Posts, *, remind_after: float, marked
             return Outcome("not_submitted", "浏览器窗口关掉了")
         # Greenhouse 要求邮件验证码时，提交请求返回 428
         waiting = VERIFY if challenge or (sent and sent[-1] == 428) or (sent and _EMAIL_CODE_TEXT.search(text)) else None
-        if any(200 <= status < 400 for status in sent) and not form_present() and \
-                (_CONFIRMED.search(text) or _CONFIRMED_URL.search(urlsplit(url).path)):
+        if any(200 <= status < 400 for status in sent) and \
+                (success or not form_present() and (_CONFIRMED.search(text) or _CONFIRMED_URL.search(urlsplit(url).path))):
             return Outcome("submitted")
+        if sent and why:
+            return Outcome("rejected", why)
         if sent and not waiting and (new := _rejections(text) - already):
             return Outcome("rejected", next(iter(new)))
         note = waiting or (STILL_OPEN if time.monotonic() - started >= remind_after else None)

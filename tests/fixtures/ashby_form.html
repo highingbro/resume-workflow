@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- 虚构的申请表。结构照 2026-12-30 的 jobs.ashbyhq.com 写：每道题一个 data-field-path，每填一项就存到服务器。
+     地址后面的参数控制提交后的结果：?after=confirm / refused / corrections；?gone=1 岗位已关闭，没有表单；?upload=fail / stuck。 -->
+<html><head><meta charset="utf-8"><title>Data Intern @ Acme</title></head>
+<body><h1>Data Intern</h1><p>We look for suspicious activity.</p><div id="app"></div>
+<script>
+const query = new URLSearchParams(location.search), P = 'ashby-application-form-', app = document.getElementById('app');
+const call = op => fetch('/api/non-user-graphql?op=' + op, {method: 'POST', body: '{}'});
+const save = () => call('ApiSetFormValue');
+const title = (text, req) => `<label class="_heading_x ${req ? '_required_x ' : ''}${P}question-title">${text}</label>`;
+const field = (path, text, req, inner) => `<div data-field-path="${path}" class="${P}field-entry">${title(text, req)}${inner}</div>`;
+const text = (path, kind = 'text') => `<input id="${path}" type="${kind}" class="${P}input-text">`;
+const group = (path, kind, choices) => choices.map((c, i) => `<div class="${P}input-${kind}-group-option"><span><input type="${kind}" name="${path}" id="${path}-${i}"></span>
+  <label for="${path}-${i}" class="${P}input-${kind}-group-option-label">${c}</label></div>`).join('');
+const auto = (path, choices, need) => `<div><input class="${P}input-autocomplete" role="combobox" data-choices="${choices}" ${need ? 'data-need="1"' : ''}><button type="button">v</button></div>`;
+if (!query.get('gone')) app.innerHTML = `<div class="${P}container">
+  ${field('_systemfield_name', 'Legal Name', true, text('n'))}${field('_systemfield_email', 'Email', true, text('m', 'email'))}
+  ${field('_systemfield_resume', 'Resume', true, `<div class="${P}input-file"><input type="file" id="cv"><div class="${P}input-file-dropzone">Upload File</div></div>`)}
+  ${field('_systemfield_location', 'Location', true, auto('loc', 'Springfield, Illinois, United States|Springfield, Ohio, United States', true))}
+  ${field('p1', 'Phone', true, text('ph', 'tel') + '<div>Text messages?<label><input type="radio" name="communicationConsent">Yes - I consent</label><label><input type="radio" name="communicationConsent">No - I do not</label></div>')}
+  ${field('q1', 'Why do you want to work at Acme?', true, `<textarea id="why" class="${P}input-textarea" maxlength="900"></textarea>`)}
+  ${field('q2', 'Are you legally authorized to work in the United States?', true, `<div class="${P}input-yesno"><button type="button" class="${P}input-yesno-option" aria-pressed="false">Yes</button><button type="button" class="${P}input-yesno-option" aria-pressed="false">No</button></div>`)}
+  ${field('q3', 'Can you work on site?', true, `<fieldset class="${P}input-radio-group">${group('q3', 'radio', ['Yes, every day', 'No'])}</fieldset>`)}
+  ${field('q4', 'Which tools do you use?', false, `<fieldset class="${P}input-checkbox-group">${group('q4', 'checkbox', ['Python', 'SQL', 'Excel'])}</fieldset>`)}
+  ${field('q5', 'How did you hear about us?', false, auto('hear', 'LinkedIn|Referral|Job board'))}
+  ${field('q6', 'Notice period', false, `<div class="${P}input-dropdown"><select class="${P}input-dropdown-select"><option value="" hidden disabled>Pick</option><option value="1">None</option><option value="2">Two weeks</option></select></div>`)}
+  ${field('q7', 'Education', true, `<div class="${P}input-education-entry"><input><input></div>`)}
+  <div class="_no_title" data-field-path="q8"></div></div>
+  <div class="ashby-survey-form-container"><div class="${P}container">${field('_systemfield_eeoc_gender', 'Gender', false, `<fieldset class="${P}input-radio-group">${group('g', 'radio', ['Male', 'Female', 'Decline to self-identify'])}</fieldset>`)}</div></div>
+  <button type="button" class="${P}submit-button">Submit Application</button>`;
+app.addEventListener('change', save);
+for (const box of app.querySelectorAll('[role=combobox]')) {
+  const all = box.dataset.choices.split('|'), close = () => document.querySelectorAll('.popup').forEach(p => p.remove());
+  const show = list => { close(); const pop = document.createElement('div'); pop.className = 'popup';
+    pop.innerHTML = list.length ? list.map(c => `<div role="option" class="${P}input-autocomplete-popup-result">${c}</div>`).join('') : `<div class="${P}input-autocomplete-popup-empty">No results</div>`;
+    pop.querySelectorAll('[role=option]').forEach(o => o.onclick = () => { box.value = o.innerText; close(); save(); }); document.body.append(pop); };
+  box.nextElementSibling.onclick = () => setTimeout(() => show(box.dataset.need ? [] : all), 300);
+  box.oninput = () => setTimeout(() => show(all.filter(c => c.toLowerCase().includes(box.value.toLowerCase()))), 350);
+  box.onkeydown = document.body.onkeydown = e => { if (e.key === 'Escape') close(); };
+}
+for (const b of app.querySelectorAll(`.${P}input-yesno-option`)) b.onclick = () => { const on = b.getAttribute('aria-pressed') === 'true';
+  b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false')); b.setAttribute('aria-pressed', String(!on)); save(); };
+const cv = document.getElementById('cv');
+if (cv) cv.onchange = () => { const how = query.get('upload'), item = document.createElement('div'); item.className = P + 'input-file-item'; item.innerHTML = `<p>${cv.files[0].name}</p>`; cv.after(item);
+  if (how !== 'stuck') setTimeout(() => how === 'fail' ? item.remove() : item.insertAdjacentHTML('beforeend', `<button type="button" class="${P}input-file-item-delete">x</button>`), 700); };
+const submit = document.querySelector(`.${P}submit-button`);
+if (submit) submit.onclick = async () => { await call('ApiSubmitMultipleFormsAction'); const after = query.get('after') || 'confirm';
+  if (after === 'confirm') app.innerHTML = `<div class="${P}success-container">Got it. Talk soon!</div>`;
+  else if (after === 'refused') app.insertAdjacentHTML('afterbegin', `<div class="${P}failure-container">We couldn't submit your application. Please try again later.</div>`);
+  else app.insertAdjacentHTML('afterbegin', '<div role="alert">Your form needs corrections: Phone</div>'); };
+</script></body></html>

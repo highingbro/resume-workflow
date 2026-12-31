@@ -20,13 +20,13 @@ from psycopg.types.json import Jsonb
 
 from workflow import config, tracker_bridge
 from workflow.apply import answers, archive, classify, drafting, options
-from workflow.apply.fillers import base, greenhouse
+from workflow.apply.fillers import ashby, base, greenhouse
 from workflow.apply.profile import Profile, custom_ref
 from workflow.jd.acquire import get_jd
 from workflow.jd.fetch import JobGone, JobPageError
 from workflow.llm import client, usage
 
-FILLERS = {"greenhouse": greenhouse}             # Ashby 在第 3 周加；Lever 有 hCaptcha，不做
+FILLERS = {"greenhouse": greenhouse, "ashby": ashby}             # Lever 提交时有过不去的 hCaptcha，不做
 
 
 class SubmissionUnclear(RuntimeError):
@@ -321,7 +321,8 @@ class Nodes:
             self._update_run(state, attention=reminder)
             outcome = base.wait_for_submission(
                 page, posts, remind_after=config.WAIT_SUBMIT_MINUTES * 60, marked=lambda: self._marked(state),
-                attention=lambda note: self._remind(state, f"{reminder}。{note}" if note == base.STILL_OPEN else note or reminder), form_present=lambda: filler.form_present(page))
+                attention=lambda note: self._remind(state, f"{reminder}。{note}" if note == base.STILL_OPEN else note or reminder), form_present=lambda: filler.form_present(page),
+                confirmed=lambda: filler.confirmed(page), refused=lambda: filler.refused(page))
         if outcome.result == "unclear":
             raise SubmissionUnclear(outcome.reason)
         if outcome.result == "submitted":

@@ -75,6 +75,9 @@ _READ = """form => {
 }"""
 
 
+same_form = base.same_form
+
+
 def is_submission(request: Request) -> bool:
     parts = urlsplit(request.url)
     # cdn-cgi 是 Cloudflare 的检测请求
@@ -142,13 +145,6 @@ def _shown_options(frame: Frame) -> list[str]:
     return [" ".join(t.split()) for t in frame.locator(f"{_MENU} [role=option]").all_inner_texts()]
 
 
-def same_form(planned: list[dict], current: list[dict]) -> bool:
-    """字段、标签、类型、是否必填和选项都没变才算同一张表。"""
-    def key(fields: list[dict]) -> list[tuple]:
-        return sorted((f["field_id"], f["label"], f["type"], bool(f["required"]), tuple(f["options"])) for f in fields)
-    return key(planned) == key(current)
-
-
 # ---------- 填写 ----------
 
 def fill(page: Page, frame: Frame, field: dict, value: str) -> bool | None:
@@ -156,8 +152,7 @@ def fill(page: Page, frame: Frame, field: dict, value: str) -> bool | None:
     target = frame.locator(field["locator"])
     if field["type"] in ("text", "textarea"):
         target.fill(value, timeout=_FIELD_TIMEOUT_MS)
-        # 电话会被自动加上空格和括号，只比数字和字母
-        return re.sub(r"\W", "", target.input_value()).endswith(re.sub(r"\W", "", value)[-10:])
+        return base.same_text(value, target.input_value())
     if field["type"] == "file":
         target.set_input_files(value, timeout=_FIELD_TIMEOUT_MS)
         return _uploaded(page, frame, field)
@@ -244,3 +239,12 @@ def _select(page: Page, frame: Frame, field: dict, value: str) -> bool | None:
 
 def form_present(page: Page) -> bool:
     return base.frames_with(page, ", ".join(f"{form} button[type=submit]" for form in FORM.split(", "))) is not None
+
+
+def confirmed(page: Page) -> bool:
+    """没有专门的成功标志，靠 base 认确认页的文字和地址。"""
+    return False
+
+
+def refused(page: Page) -> str | None:
+    return None
