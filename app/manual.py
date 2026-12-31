@@ -4,6 +4,8 @@
 常用资料从本机 profile.yaml 读出来，方便复制，不经过云端。
 """
 
+import re
+
 import streamlit as st
 from psycopg.rows import dict_row
 
@@ -79,6 +81,7 @@ def on_done(job: dict) -> None:
     decide.mark_applied(conn, job["id"])
     minutes = decide.finish_timing(job["id"])
     st.session_state["done"] = f"已标为投完：{job['company']}" + (f"，用了 {minutes} 分钟" if minutes is not None else "")
+    st.session_state["search"] = ""                          # 搜到的那个已经不在清单里了，回到完整的清单
 
 
 def on_undo(job: dict) -> None:
@@ -180,9 +183,17 @@ def show_drafts(job: dict, written: list[dict]) -> None:
         show_found(job)
 
 
-def listing(jobs: list[dict]) -> None:
+def searched(jobs: list[dict]) -> list[dict]:
+    """公司名和职位名里含有搜索框里的每个词。不管大小写、空格和标点：tdsynnex 也能找到 TD Synnex。"""
+    squeeze = lambda text: re.sub(r"[\W_]+", "", text.lower())                 # noqa: E731
+    words = [w for w in map(squeeze, st.session_state.get("search", "").split()) if w]
+    return [j for j in jobs if all(w in squeeze(j["company"] + j["title"]) for w in words)]
+
+
+def listing(everything: list[dict]) -> None:
+    jobs = searched(everything)
     if not jobs:
-        st.caption("没有")
+        st.caption("没有符合搜索的" if everything else "没有")
         return
     titles = {c.id: c.title for c in cards.load_all(conn)}
     written: dict[int, list[dict]] = {}
@@ -225,7 +236,9 @@ if failed := queue.unregistered(conn):
 
 show_profile()
 st.caption("打开职位页之前点「开始投」，提交之后点「投完了」。没点过「开始投」也可以直接点「投完了」，只是不计时。")
-listing(rows(_TODO))
+todo = rows(_TODO)
+st.text_input(f"搜索（清单里有 {len(todo)} 个）", key="search", placeholder="公司名或职位名，输入后按回车")
+listing(todo)
 st.subheader("排队等自动填表")
 st.caption("启动 worker 后会自动处理，进展看「审核队列」。急着投的也可以先自己投，投完点「投完了」。")
 listing(rows(_QUEUED))

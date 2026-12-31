@@ -210,6 +210,30 @@ def test_manual_list_drafts_and_registration(pages, db_conn, llm, monkeypatch): 
     assert any("草稿引用过 1 次" in e.label for e in app.expander)
 
 
+def test_manual_list_can_be_searched(pages, db_conn):                                        # noqa: F811
+    first, _ = queue(db_conn, 1, platform="workday", user_status="manual_todo", company="TD Globex")
+    second, _ = queue(db_conn, 2, platform="workday", user_status="manual_todo", company="Initech")
+    for job_id, title in ((first, "AI Pioneer Internship"), (second, "Data Intern")):
+        db_conn.execute("update jobs set title = %s where id = %s", (title, job_id))
+    app = pages("manual.py")
+
+    def shown(words):
+        app.text_input(key="search").set_value(words).run()
+        assert not app.exception
+        return [i for i in (first, second) if any(b.key == f"done-{i}" for b in app.button)]
+
+    assert shown("") == [first, second]
+    assert shown("tdglobex") == shown("td GLOBEX") == shown("pioneer") == shown("globex ai") == [first]
+    assert shown("intern") == [first, second] and shown("globex data") == []
+    assert "没有符合搜索的" in text(app)
+    assert shown("(") == [first, second]                                     # 只有标点等于没搜
+
+    shown("globex")
+    app.button(key=f"done-{first}").click().run()
+    assert app.text_input(key="search").value == "" and any(b.key == f"done-{second}" for b in app.button)
+    assert db_conn.execute("select user_status from jobs where id = %s", (first,)).fetchone() == ("manual_applied",)
+
+
 def test_manual_list_reuses_and_saves_answers(pages, db_conn, llm):                          # noqa: F811
     """贴进来的题目先找以前的回答；改好的文字存起来，下一个岗位直接用；带个人资料的只存本机。"""
     first, _ = queue(db_conn, 1, platform="workday", user_status="manual_todo")
