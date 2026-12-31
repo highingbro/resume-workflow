@@ -3,6 +3,8 @@
     python -m workflow.assist
 
 - /fill、/match、/resume：当前这一页要填的值、下拉框该选哪一项、简历文件。
+- /more：公司自己出的问题和自愿披露。要查答案库、问 LLM、写草稿，可能要一两分钟，所以在后台做，插件隔一会儿来取一次。
+- /archive：把这一页最后填的内容存到本机的 local/submitted/，面试前翻看。
 - /record：页面有哪些字段、长什么结构，存到 local/workday/，用来写和改填表代码。
 - /report：哪个字段没填上、卡在哪一步，也存在那里。只有字段编号，没有内容。
 
@@ -20,6 +22,7 @@ import re
 import secrets
 import socket
 import sys
+import threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,7 +31,7 @@ import psycopg
 from dotenv import load_dotenv
 
 from workflow import config, db
-from workflow.apply import options, private, workday
+from workflow.apply import archive, options, private, questions, workday
 from workflow.apply.profile import Profile, ProfileError
 from workflow.sources.base import external_id
 
@@ -92,9 +95,81 @@ def save_page(page: dict) -> str:
 
 
 def fill(asked: dict) -> dict:
+    """基本资料马上给；页面上的问题交给后台，返回取答案用的编号 more。"""
     result = workday.page(Profile.load(), _texts(asked.get("fields")), _texts(asked.get("sections")))
-    say(f"填一页：{len(result['fields'])} 个字段，{sum(map(len, result['sections'].values()))} 段经历和链接")
-    return result
+    asking = asked.get("questions") if isinstance(asked.get("questions"), list) else []
+    say(f"填一页：{len(result['fields'])} 个字段，{sum(map(len, result['sections'].values()))} 段经历和链接，{len(asking)} 道题")
+    return {**result, "more": Answers.start(asking, str(asked.get("url") or "")) if asking else None}
+
+
+class Answers:
+    """后台答一页的题。答案只在内存里，插件取完就丢。"""
+
+    _open: dict[str, Answers] = {}
+
+    def __init__(self) -> None:
+        self.found: dict[str, dict] = {}
+        self.note, self.done = "", False
+
+    @classmethod
+    def start(cls, asking: list[dict], url: str) -> str:
+        cls._open.clear()                                   # 一次只填一页，上一页没取的不要了
+        key, work = secrets.token_urlsafe(8), cls()
+        cls._open[key] = work
+        threading.Thread(target=work.run, args=(asking, url), daemon=True).start()
+        return key
+
+    @classmethod
+    def more(cls, asked: dict) -> dict | None:
+        work = cls._open.get(str(asked.get("key")))
+        if work is None:
+            return None
+        done = work.done                                    # 先看完没完再取，不会漏掉最后一个
+        if done:
+            cls._open.pop(str(asked.get("key")), None)
+        return {"fields": dict(work.found), "note": work.note, "done": done}
+
+    def give(self, field_id: str, value: str | list[str], source: str, check: bool) -> None:
+        self.found[field_id] = {"value": value, "from": source, "check": check}
+
+    def run(self, asking: list[dict], url: str) -> None:
+        try:
+            profile = Profile.load()
+            try:
+                with db.connect(connect_timeout=5, autocommit=True) as conn:
+                    job = questions.find_job(conn, url)
+                    if job["id"] is None:
+                        self.note = "岗位库里没有这个岗位，不写草稿"
+                    questions.answer(conn, profile, asking, job, self.give)
+            except (psycopg.OperationalError, RuntimeError) as exc:
+                self.note = "连不上数据库，只用了本机的资料"
+                say(f"答题时连不上数据库：{type(exc).__name__}")
+                questions.answer(None, profile, asking, questions.find_job(None, url), self.give)
+        except Exception as exc:                            # 后台线程：不接住的话，插件会一直等
+            self.note = "找答案时出错了，剩下的请自己填"
+            say(f"答题出错：{type(exc).__name__}")
+        finally:
+            self.done = True
+            say(f"答了 {len(self.found)} 道题")
+
+
+_saving = threading.Lock()
+
+
+def save_answers(asked: dict) -> dict:
+    """插件把这一页最后的内容发来存档。文件里全是个人资料，只存本机。"""
+    items = [(str(i[0])[:1000], str(i[1])[:20_000]) for i in asked.get("items") or [] if isinstance(i, list) and len(i) == 2]
+    url, step = str(asked.get("url") or ""), str(asked.get("step") or "")
+    try:
+        with db.connect(connect_timeout=5) as conn:
+            job = questions.find_job(conn, url)
+            jd = archive.jd_text(conn, job["id"])
+    except (psycopg.Error, RuntimeError):
+        job, jd = questions.find_job(None, url), None
+    with _saving:                                           # 前后两页可能同时到，各写各的会丢一页
+        path = archive.save_page(url, {**job, "title": job["title"] or str(asked.get("title") or "")[:200]}, step, items, jd)
+    say(f"存档：{step}")
+    return {"saved": path.name}
 
 
 def match(asked: dict) -> dict:
@@ -153,7 +228,8 @@ def say(text: str) -> None:
     print(f"[{datetime.now():%H:%M:%S}] {text}", flush=True)
 
 
-ANSWERS = {"/hello": lambda asked: {"ok": True}, "/fill": fill, "/match": match, "/resume": resume, "/record": record, "/report": report}
+ANSWERS = {"/hello": lambda asked: {"ok": True}, "/fill": fill, "/more": Answers.more, "/match": match, "/resume": resume, "/archive": save_answers,
+            "/record": record, "/report": report}
 
 
 class Handler(BaseHTTPRequestHandler):

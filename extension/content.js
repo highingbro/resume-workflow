@@ -1,4 +1,4 @@
-// 页面右边的小面板。只在我点按钮时读和填；不点「下一页」和「提交」，页面上有密码框时不工作。
+// 页面右边的小面板。只在我点按钮时读和填（Review 页上是存一份内容）；不点「下一页」和「提交」，页面上有密码框时不工作。
 
 (() => {
   const host = document.createElement("div");
@@ -33,6 +33,7 @@
       replace.hidden = true;
       last = page;
     }
+    fill.textContent = review() ? "存一份这份申请" : "填这一页";
     for (const button of [fill, replace, record]) button.disabled = locked || busy;
     noteOpenLists();
   }
@@ -47,9 +48,16 @@
 
   const listed = (title, items) => (items.length ? `\n${title}：${items.join("、")}` : "");
 
+  const save = () => ask("/archive", pageContent());
+
   async function run(replacing) {
     const page = where();
-    const { error, results, left } = await fillPage(ask, { replace: replacing, stopped: () => hasPassword() || where() !== page });
+    if (review()) {
+      const { error } = await save();
+      return error ?? "已存到本机的 local/submitted/。检查没问题后自己提交。";
+    }
+    const say = (text) => (status.textContent = text);
+    const { error, results, left, note } = await fillPage(ask, { replace: replacing, say, stopped: () => hasPassword() || where() !== page });
     if (error) return error;
     if (where() !== page) return "翻页了，已经停下。";
     const of = (state) => results.filter((r) => r.state === state);
@@ -59,10 +67,13 @@
     if (results.length) {
       ask("/report", { host: location.hostname, step: clean(document.querySelector(STEP)?.textContent), results: results.map(({ id, state, why, seen }) => ({ id, state, why, seen })) });
     }
+    if (results.length) save();
     return (results.length ? `填好 ${of("filled").length} 处，本来就对 ${of("same").length} 处。` : MISSING)
+      + listed("请核对", of("check").map((r) => `${r.label}（${r.from}）`))
       + listed("和资料不一样，没动", different.map((r) => r.label))
       + listed("没填上", of("failed").map((r) => `${r.label}（${r.why}）`))
-      + listed("还要你填", left.filter((label) => !of("failed").some((r) => r.label.replace(/^\d+\. /, "") === label)));
+      + listed("还要你填", left.filter((label) => !of("failed").some((r) => r.label.replace(/^\d+\. /, "") === label)))
+      + (note ? `\n${note}。` : "");
   }
 
   function onClick(button, waiting, work) {

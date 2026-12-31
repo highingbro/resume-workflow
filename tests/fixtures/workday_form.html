@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- 虚构的 Workday 申请表。字段编号、控件结构按第 0 阶段在真实页面上记录的写；行为模仿 React：输入框的内容由脚本里的 state 决定，
-     没有收到 input 事件的改动会被改回去。按网址最后一段显示不同的页：info、experience、upload。 -->
+     没有收到 input 事件的改动会被改回去。按网址最后一段显示不同的页：info、experience、upload、questions、review。 -->
 <html lang="en">
 <body>
 <main></main>
@@ -15,23 +15,42 @@ const text = (id, name, tag = "input") => box(id, label(id, name) + (tag === "in
 const drop = (id, name) => box(id, `${label(id, name)}<div><button id="${id}" type="button" aria-haspopup="listbox" aria-expanded="false">Select One</button><input type="text" hidden></div>`);
 const find = (id, name) => box(id, `${label(id, name)}<div data-automation-id="multiSelectContainer"><input id="${id}" placeholder="Search" data-uxi-widget-type="selectinput">
   <ul role="listbox" data-automation-id="selectedItemList"></ul></div>`);
-const part = (id, name) => `<div data-automation-id="dateSection${name}-display">${name === "Month" ? "MM" : "YYYY"}</div>
+const part = (id, name) => `<div data-automation-id="dateSection${name}-display">--</div>
   <input id="${id}-${name}" role="spinbutton" data-automation-id="dateSection${name}-input" aria-label="${name}">`;
 const date = (id, name) => box(id, `<fieldset><legend>${name}</legend><div role="group" data-automation-id="dateInputWrapper">${part(id, "Month")}/${part(id, "Year")}</div></fieldset>`);
+const ask = (id, legend, inner) => box(id, `<fieldset><legend>${legend}</legend><div>${inner}</div></fieldset>`);
+const yesno = (id) => `<button id="${id}" data-list="yesno" type="button" aria-haspopup="listbox" aria-expanded="false">Select One</button>`;
+const radios = (name, names, type = "radio") => names.map((n, i) => `<div><input type="${type}" name="${name}" id="${name}${i}"><label for="${name}${i}">${n}</label></div>`).join("");
 const section = (name, inner, add) => `<div role="group" aria-labelledby="${name}-section"><h4>${name}</h4>${inner}<button type="button" data-automation-id="add-button" data-add="${add}">Add</button></div>`;
 
 const COUNTRIES = ["Select One", "Canada", "United States of America"], STATES = ["Select One", "Illinois", "Indiana"];
-const CHOICES = { "country--country": COUNTRIES, "address--countryRegion": STATES, "phoneNumber--phoneType": ["Select One", "Landline", "Mobile"], degree: ["Select One", "Bachelor's Degree", "Master's Degree"] };
-const MAJORS = ["Computer Science", "Physics", "Statistics"];
+const CHOICES = { "country--country": COUNTRIES, "address--countryRegion": STATES, "phoneNumber--phoneType": ["Select One", "Landline", "Mobile"], degree: ["Select One", "Bachelor's Degree", "Master's Degree"],
+  veteranStatus: ["Select One", "I am not a veteran", "I do not wish to self-identify"], ethnicity: ["Select One", "Asian (Not Hispanic or Latino) (United States of America)", "White (Not Hispanic or Latino) (United States of America)"],
+  yesno: ["Select One", "Yes", "No"] };
+const MAJORS = ["Computer Science", "LinkedIn", "Physics", "Statistics"];      // 搜索框共用：专业，和从哪里知道的
 const HTML = {
   info: () => drop("country--country", "Country*") + text("name--legalName--firstName", "First Name*") + text("name--legalName--lastName", "Last Name*")
     + text("address--addressLine1", "Address Line 1*") + text("address--city", "City*") + drop("address--countryRegion", "State*") + text("address--postalCode", "Postal Code*")
     + drop("phoneNumber--phoneType", "Phone Device Type*") + text("phoneNumber--phoneNumber", "Phone Number*") + text("phoneNumber--extension", "Phone Extension")
-    + box("previousWorker--candidateIsPreviousWorker", `<fieldset><legend>Have you worked here before?*</legend><input type="radio" name="w" id="w1"><label for="w1">Yes</label></fieldset>`)
+    + ask("previousWorker--candidateIsPreviousWorker", "Have you worked here before?*", radios("w", ["Yes", "No"])) + text("address--county", "County*")
     + `<input type="checkbox" data-automation-id="phone-sms-opt-in">`,
   experience: () => section("Work-Experience", "", "workExperience") + section("Education", "", "education") + section("Websites", "", "websites")
     + box("resumeAttachments--attachments", `<label>Upload a file*</label><div id="upload"><input type="file" multiple style="display:none"></div>`)
     + text("socialNetworkAccounts--linkedInAccount", "optional: Please enter Linkedin profile URL"),
+  questions: () => find("source--source", "How Did You Hear About Us?*") + ask("previousWorker--candidateIsPreviousWorker", "Have you previously worked at Acme?*", radios("w", ["Yes", "No"]))
+    + ask("primaryQuestionnaire--a1", "Are you legally authorized to work in the country in which this position is located?*", yesno("primaryQuestionnaire--a1"))
+    + ask("primaryQuestionnaire--a2", "Will you now or in the future require visa sponsorship or work authorization to maintain legal employment authorized status?*", yesno("primaryQuestionnaire--a2"))
+    + ask("primaryQuestionnaire--a3", "Please list your annual compensation expectation*", `<input id="primaryQuestionnaire--a3" type="text">`)
+    + ask("primaryQuestionnaire--a4", "Why do you want this role?*", `<textarea id="primaryQuestionnaire--a4" maxlength="500"></textarea>`)
+    + ask("primaryQuestionnaire--a5", "Can you juggle?*", yesno("primaryQuestionnaire--a5"))
+    + ask("primaryQuestionnaire--a6", "Which robots do you like?*", radios("r", ["Big ones", "Small ones"], "checkbox"))
+    + ask("primaryQuestionnaire--a7", "I certify that my answers are true.*", `<input id="certify" type="checkbox"><label for="certify">I certify</label>`)
+    + drop("personalInfoUS--ethnicity", "Please select the ethnicity which most accurately describes how you identify yourself.*")
+    + box("personalInfoUS--hispanicOrLatino", `${label("h", "Please select whether you identify yourself as Hispanic or Latino.*")}${yesno("personalInfoUS--hispanicOrLatino")}`)
+    + drop("personalInfoUS--veteranStatus", "Please select the veteran status which most accurately describes yourself.*")
+    + box("selfIdentifiedDisabilityData--dateSignedOn", `<fieldset><legend>Date*</legend><div data-automation-id="dateInputWrapper">${["Month", "Day", "Year"].map((n) => part("signed", n)).join("/")}</div></fieldset>`)
+    + box("termsAndConditions--acceptTermsAndAgreements", `<label for="terms">Yes, I have read and consent to the terms and conditions.*</label><input id="terms" type="checkbox">`),
+  review: () => `<div data-automation-id="applyFlowReviewPage"><h4>My Information</h4><div>First Name</div><div>Jordan</div><h4>Application Questions</h4><div>Why?</div><div>My final words.</div></div>`,
   upload: () => `<div data-automation-id="applyFlowAutoFillPage"><div data-automation-id="formField-"><div id="upload"><input type="file"></div></div></div>`,
 };
 const PANEL = {
@@ -69,7 +88,7 @@ setInterval(() => {
 }, 40);
 document.addEventListener("input", (e) => {
   if (e.target.id === "address--city" && !e.isTrusted) return;                 // 这一栏只认真正的输入
-  if (e.target.type !== "file") state[e.target.id] = e.target.value;
+  if (!["file", "radio", "checkbox"].includes(e.target.type)) state[e.target.id] = e.target.value;
 });
 document.addEventListener("click", (e) => {
   const target = e.target.closest("button, input[type=checkbox], input[type=radio]");
@@ -85,7 +104,7 @@ function toggle(button) {
   setTimeout(() => {
     button.setAttribute("aria-controls", "list-" + button.id);
     const list = html(`<ul role="listbox" id="list-${button.id}"></ul>`);
-    for (const name of CHOICES[button.id] ?? CHOICES[button.id.split("--").pop()]) {
+    for (const name of CHOICES[button.dataset.list ?? button.id] ?? CHOICES[button.id.split("--").pop()]) {
       const item = html(`<li role="option">${name}</li>`);
       item.addEventListener("click", () => { list.remove(); setTimeout(() => { state[button.id] = name }, 60) });
       list.append(item);

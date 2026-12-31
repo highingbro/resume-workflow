@@ -70,6 +70,7 @@ def test_not_guessed_by_rule(label, kind, company):
     "Are you authorized to work in the US without visa sponsorship?",                                      # 同时问两件事
     "Are you legally permitted to live and work in the US on a permanent basis without needing employer sponsorship?",
     "Are you authorized to work in the United States on a full time basis without restriction?",
+    "Do you require sponsorship, or are you authorized to work in the US?", "Will you require sponsorship, and are you legally able to work here?",
     "What is your current work authorization status?", "Can you work here if we do not offer sponsorship?",
 ])
 def test_presets_are_not_used_for_other_wordings(label):
@@ -79,6 +80,7 @@ def test_presets_are_not_used_for_other_wordings(label):
 
 @pytest.mark.parametrize("label", [
     "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?",
+    "Will you now or in the future require visa sponsorship or work authorization to maintain legal employment authorized status?",
     "Do you require employment authorization sponsorship now or in the future?", "Do you need immigration sponsorship?"])
 def test_the_usual_sponsorship_question_uses_the_preset(label):
     assert by_rule(label, "select", "Acme") == ("sensitive", "preset.sponsorship")

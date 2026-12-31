@@ -38,6 +38,10 @@ _GROUP = {name: i for i, group in enumerate(_SYNONYMS) for name in group}
 MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 
 
+# 选项后面的附注：电话区号「United States of America (+1)」；Workday 的族裔选项后面都带「(United States of America)」
+_SUFFIX = re.compile(r"\s*\(?\+\d[\d\s-]*\)?$|(?<=\S)\s*\((United States( of America)?|USA?)\)$", re.I)
+
+
 def norm(text: str) -> str:
     text = text.lower().replace("’", "'").replace("&", " and ")
     return " ".join(re.findall(r"[a-z0-9+#]+", text))
@@ -78,8 +82,7 @@ def fits(value: str, options: list[str], multi: bool = False) -> bool:
 
 def match(value: str, options: list[str]) -> str | None:
     """返回对应的那个选项的原文；没有、或者分不清是哪个，返回 None。"""
-    # 电话区号的国家列表写成「United States +1」或「United States of America (+1)」
-    wanted, names = norm(value), {o: norm(re.sub(r"\s*\(?\+\d[\d\s-]*\)?$", "", o)) for o in options}
+    wanted, names = norm(value), {o: norm(_SUFFIX.sub("", o)) for o in options}
     accepted = [{wanted}, {norm(d) for d in _dates(value)}]
     if wanted in _GROUP:
         accepted.append(set(_SYNONYMS[_GROUP[wanted]]))

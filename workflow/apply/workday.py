@@ -78,6 +78,12 @@ def education(profile: Profile) -> list[dict]:
     return [item for item in result if item.get("schoolName")]
 
 
+def instead(profile: Profile) -> dict[str, list[str]]:
+    """网站的选项里没有我的专业时，按这个顺序换着选。是我自己定的，不是程序猜的。"""
+    others = profile.data["profile"].get("major_alternatives") or []
+    return {"fieldOfStudy": [str(o) for o in others if str(o).strip()]} if isinstance(others, list) and others else {}
+
+
 SECTIONS = {
     "workExperience": work,
     "education": education,
@@ -87,4 +93,5 @@ SECTIONS = {
 
 def page(profile: Profile, ids: list[str], sections: list[str]) -> dict:
     """插件要的这一页的全部内容。只返回页面上真有的字段和段落。"""
-    return {"fields": fields(profile, ids), "sections": {name: SECTIONS[name](profile) for name in sections if name in SECTIONS}}
+    return {"fields": fields(profile, ids), "sections": {name: SECTIONS[name](profile) for name in sections if name in SECTIONS},
+            "instead": instead(profile) if "education" in sections else {}}

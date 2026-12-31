@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "实习申请 Workflow：Workday",
   "description": "只在 Workday 申请页上工作，只和本机服务通信。不登录、不翻页、不提交。",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw8kpE0xsbo1k6fycfdGgr2WZiGCffuNer7FsGjn+xxfiT6Lc/wjYnc/SdKPd8nz75d2CSMBijLfODZntFYVAa4l/77cDXjg6kU1kYDxo2uFQf9ztAxTySQtSqprqpKWpJ9HL+T+oX74cem5gV25yPYi+2AaAgakvdnmNErVv0lMHs2dvNCMJ4OsDeDQbzBTrTBLp5egHH6jyHOAfypjjiJxj26rnItp32szhuT/WpOVT9t0XFOnqQ3DUP59V7ISUVfT5UqpNikfqsQIennKtyZB8YX3fR0+go9fwwMzG4rG2QlCg+8kQvv6Zg/r1mtC80D8TFly0rn2jvX9OAbsOCwIDAQAB",
   "permissions": ["storage"],
   "host_permissions": ["http://127.0.0.1:8765/*"],

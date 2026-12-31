@@ -63,13 +63,15 @@ _CONTACT = re.compile(r"^((your|home|physical|mailing|street|current|permanent|r
                       r"\b(zip|postal) code\b|\bdate of birth\b|\bbirth ?date\b|\bsocial security\b", re.I)
 # 「输入姓名表示确认」：填姓名。声明的内容我在审核页看，批准之后才会填
 _SIGNATURE = re.compile(r"\b(typ(e|ing)|enter(ing)?|sign(ing)?|print(ing)?)\b.{0,30}\b(my|your) (full |legal )*name\b|^(electronic |e-?)?signature\b", re.I)
-_SOURCE = re.compile(r"\b(how|where) did you (first )?(hear|find|learn)\b", re.I)     # 从哪里知道我们的：不是开放题
+SOURCE = re.compile(r"\b(how|where) did you (first )?(hear|find|learn)\b", re.I)     # 从哪里知道我们的：不是开放题
 # 「如果上一题选了 X」：跟着别的题走，单看这一句不知道在问什么
 _FOLLOW_UP = re.compile(r"^(if|other|please specify)\b|^(please )?(explain|elaborate)\W*$|\b(above|previous) question\b", re.I)
 FOLLOWS = " → "                 # 跟随题的写法：「上一题 → 如果是，请说明」
 _PREVIOUS_MAX = 200
 # 预设是按「你需要担保吗」「你可以合法工作吗」来写的。反着问、有附加条件、问具体是哪种身份的，不能套用
 _OTHER_WORDING = re.compile(r"\bwithout\b|\bnot\b|n['’]t\b|\bpermanent|\bunrestricted\b|\btemporar|^(if|what|which)\b", re.I)
+# 「你需要担保或工作授权才能合法工作吗」：两个词都出现，但问的只是要不要担保
+_NEEDS_SPONSORSHIP = re.compile(r"^(will|do|would) you\b(?!.*\b(authori[sz]ed|able|eligible) to work\b).{0,40}\b(require|need)\b.{0,40}\bsponsorship\b", re.I)
 # 身份、法律状态这类个人信息：不管 LLM 用不用得了，都由我回答，只存本机。前一组任何题型都算；后一组在选择题里有预设，这里只管文本框
 _STATUS = re.compile(r"\bcitizen(s|ship)?\b|\bnationalit(y|ies)\b|\bnational origin\b|\bforeign national\b|\bexport[- ]controls?\b|\bitar\b|"
                      r"\b(security|government|secret) clearances?\b|\bpronouns?\b|\bsexual orientation\b|\btransgender\b|\blgbt|"
@@ -137,16 +139,18 @@ def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | Non
         if _STATUS.search(whole) or _STATUS_IN_TEXT.search(whole):
             return "sensitive", None
     if kind == "textarea":                       # 大段文本框不会是基本信息或敏感题
-        return ("open", None) if OPEN.search(text) and not _FOLLOW_UP.search(text) and not _SOURCE.search(text) else None
+        return ("open", None) if OPEN.search(text) and not _FOLLOW_UP.search(text) and not SOURCE.search(text) else None
     hits = [ref for pattern, (ref, kinds) in SENSITIVE.items() if kind in kinds and re.search(pattern, text, re.I)]
     if hits:                                     # 「不需要担保就能合法工作吗」同时问两件事，不能套用其中一个预设
+        if set(hits) == {"preset.work_auth", "preset.sponsorship"} and _NEEDS_SPONSORSHIP.search(text):
+            hits = ["preset.sponsorship"]
         about_work = hits[0] in ("preset.work_auth", "preset.sponsorship")
         return "sensitive", hits[0] if len(hits) == 1 and not (about_work and _OTHER_WORDING.search(text)) else None
     if _STATUS.search(whole):
         return "sensitive", None
     if kind in TEXT and _SIGNATURE.search(text):
         return "basic", "profile.full_name"
-    if len(text.split()) > _BASIC_MAX_WORDS or any(p.search(text) for p in (_FOLLOW_UP, _SOURCE, _YES_NO, _SOMEONE_ELSE)):
+    if len(text.split()) > _BASIC_MAX_WORDS or any(p.search(text) for p in (_FOLLOW_UP, SOURCE, _YES_NO, _SOMEONE_ELSE)):
         return None
     if not section and re.search(r"^(start|end) date\b", text, re.I):      # 认不出在哪一段里：可能是工作的，也可能是学校的
         return None

@@ -4,6 +4,7 @@ import base64
 import http.client
 import json
 import threading
+import time
 
 import pytest
 
@@ -35,7 +36,11 @@ PROFILE = """profile:
   resumes:
     default: RESUME
 preset:
-  gender: Nonbinary
+  work_auth: "Yes"
+  sponsorship: "No"
+  salary: Open to discussion
+  eeo: {gender: Nonbinary, race: White (Not Hispanic or Latino), veteran: I do not wish to self-identify}
+  custom: {}
 """
 
 
@@ -92,7 +97,7 @@ def test_anyone_else_is_refused_and_nothing_is_saved(service, changed):
 
 
 def test_other_methods_and_paths_do_nothing(service):
-    assert send(service, method="GET")[0] == send(service, method="OPTIONS")[0] == 501
+    assert send(service, method="GET", body=b"")[0] == send(service, method="OPTIONS", body=b"")[0] == 501
     assert send(service, "/profile")[0] == 404
 
 
@@ -146,9 +151,9 @@ def test_it_only_listens_on_this_computer(service):
 
 def test_only_the_fields_on_the_page_are_given(service, capsys):
     ids = ["address--city", "address--countryRegion", "phoneNumber--phoneNumber", "phoneNumber--phoneType", "source--source", "personalInfoUS--gender"]
-    assert ask(service, "/fill", {"fields": ids, "sections": []}) == {"sections": {}, "fields": {
+    assert ask(service, "/fill", {"fields": ids, "sections": []}) == {"sections": {}, "instead": {}, "more": None, "fields": {
         "address--city": "Springfield", "address--countryRegion": "Illinois", "phoneNumber--phoneNumber": "5550100142", "phoneNumber--phoneType": "Mobile"}}
-    assert ask(service, "/fill", {}) == {"fields": {}, "sections": {}}
+    assert ask(service, "/fill", {}) == {"fields": {}, "sections": {}, "instead": {}, "more": None}
     printed = capsys.readouterr().out
     assert "4 个字段" in printed and "Springfield" not in printed and "555" not in printed
 
@@ -173,6 +178,8 @@ def test_jobs_and_schools_come_in_order(service):
     ("United States", ["Canada (+1)", "United States of America (+1)"], "United States of America (+1)"),
     ("Statistics", ["Computer Science", "Mathematics and Statistics"], None),
     ("Mobile", ["Home", "Home Cellular", "Work"], "Home Cellular"),
+    ("White (Not Hispanic or Latino)", ["Hispanic or Latino (United States of America)", "White (Not Hispanic or Latino) (United States of America)"],
+     "White (Not Hispanic or Latino) (United States of America)"),
     ("Mobile", ["Personal Cell", "Personal Mobile"], None),
     ("", ["Select One"], None)])
 def test_choices_are_matched_or_left_alone(service, value, choices, expected):
@@ -201,3 +208,79 @@ def test_the_street_address_counts_as_private(service):
     from workflow.apply import private
     from workflow.apply.profile import Profile
     assert private.contains("I live at 12 Elm Street", Profile.load())
+
+
+# ---------- 公司自己出的问题（连不上数据库时只用本机的资料） ----------
+
+QUESTIONS = [
+    {"id": "previousWorker--candidateIsPreviousWorker", "label": "Have you previously worked at Acme?*", "kind": "radio", "options": ["Yes", "No"]},
+    {"id": "q--1", "label": "Are you legally authorized to work in the country in which this position is located?*", "kind": "select"},
+    {"id": "q--2", "label": "Can you juggle?*", "kind": "select"}, {"id": "q--3", "label": "Why this role?*", "kind": "textarea"},
+    {"id": "personalInfoUS--hispanicOrLatino", "label": "Are you Hispanic or Latino?", "kind": "select"},
+    {"id": "termsAndConditions--accept", "label": "I agree", "kind": None}, "x", {"id": 5}]
+URL = "https://acme.wd1.myworkdayjobs.com/en-US/x/job/NYC/Data-Intern_JR1/apply/applyManually"
+
+
+def wait_for(server, body):
+    key = ask(server, "/fill", body)["more"]
+    for _ in range(200):
+        answer = ask(server, "/more", {"key": key})
+        if answer["done"]:
+            assert send(server, "/more", json.dumps({"key": key}).encode())[0] == 400       # 取完就丢
+            return answer
+        time.sleep(0.02)
+    raise AssertionError("一直没有答完")
+
+
+def test_questions_are_answered_from_local_details_alone(service, capsys):
+    answer = wait_for(service, {"url": URL, "questions": QUESTIONS})
+    assert answer["fields"] == {
+        "previousWorker--candidateIsPreviousWorker": {"value": "No", "from": "按资料推断", "check": True},
+        "q--1": {"value": "Yes", "from": "本机资料", "check": False},
+        "personalInfoUS--hispanicOrLatino": {"value": "No", "from": "按资料推断", "check": True}}
+    assert "连不上数据库" in answer["note"]
+    assert "Hispanic" not in (printed := capsys.readouterr().out) and "答了 3 道题" in printed
+
+
+def test_a_former_employer_is_recognised(service):
+    globex = {"url": URL.replace("acme", "globex"), "questions": QUESTIONS[:1]}
+    assert wait_for(service, globex)["fields"]["previousWorker--candidateIsPreviousWorker"]["value"] == "Yes"
+
+
+def test_a_crash_while_answering_does_not_leave_the_page_waiting(service, monkeypatch):
+    monkeypatch.setattr(assist.questions, "answer", lambda *a: 1 / 0)
+    assert "出错" in wait_for(service, {"url": URL, "questions": QUESTIONS})["note"]
+
+
+def test_pages_are_kept_for_the_interview(service):
+    def keep(step, *items):
+        return ask(service, "/archive", {"url": URL, "title": "Data Intern", "step": step, "items": [list(i) for i in items]})["saved"]
+
+    keep("current step 2 of 5My Information", ("First Name*", "Jordan"), ("Phone Extension", ""))
+    keep("current step 3 of 5Application Questions", ("Why?", "First draft."))
+    keep("current step 3 of 5Application Questions", ("Why?", "Better words."))
+    name = keep("current step 5 of 5Review", ("", "Why?"), ("", "My final words."))
+    [path] = (config.LOCAL_DIR / "submitted").iterdir()
+    text = path.read_text(encoding="utf-8")
+    assert path.name == name and "Data-Intern" in name and "acme-JR1" in name
+    assert "First draft." not in text and "Better words." in text and "**First Name***\n\nJordan" in text and "（空）" in text
+    assert text.index("My final words.") < text.index("Jordan")              # 最终内容放最前面
+
+
+def test_pages_arriving_together_are_all_kept(service):
+    steps = [f"Page {n}" for n in range(8)]
+    threads = [threading.Thread(target=ask, args=(service, "/archive", {"url": URL, "step": s, "items": [[s, "x"]]})) for s in steps]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    [path] = (config.LOCAL_DIR / "submitted").iterdir()
+    text = path.read_text(encoding="utf-8")
+    assert all(f"## {s}" in text for s in steps)
+
+
+def test_a_missing_major_can_have_my_own_alternatives(service):
+    path = config.PROFILE_PATH
+    path.write_text(path.read_text(encoding="utf-8").replace("  major: Statistics\n", "  major: Statistics\n  major_alternatives: [Mathematics, Other]\n"), encoding="utf-8")
+    assert ask(service, "/fill", {"sections": ["education"]})["instead"] == {"fieldOfStudy": ["Mathematics", "Other"]}
+    assert ask(service, "/fill", {"sections": ["websites"]})["instead"] == {}

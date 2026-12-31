@@ -2,6 +2,8 @@
 
 import json
 import shutil
+import time
+from datetime import date
 from urllib.parse import quote
 
 import pytest
@@ -13,6 +15,7 @@ from workflow import assist, config
 pytestmark = pytest.mark.browser
 SITE = "https://acme.wd1.myworkdayjobs.com"
 PAGE, FORM = ((config.BASE_DIR / "tests" / "fixtures" / name).read_text(encoding="utf-8") for name in ("workday_page.html", "workday_form.html"))
+JOB = "/en-US/Careers/job/Remote/Data-Intern_JR1/apply/form"
 LOGIN = "<main><label>Password<input type=password></label><ul role=listbox><li role=option>a<li role=option>b</ul></main>"
 
 
@@ -49,10 +52,10 @@ def set_token(context, token):
     return answer
 
 
-def visit(context, path="/en-US/Careers/job/Remote/Data-Intern_JR1/apply/applyManually?source=x"):
+def visit(context, path="/en-US/Careers/job/Remote/Data-Intern_JR1/apply/applyManually?source=x", button="记录页面结构"):
     page = context.new_page()
     page.goto(SITE + path)
-    page.wait_for_selector("text=记录页面结构")
+    page.wait_for_selector(f"text={button}")
     return page
 
 
@@ -150,7 +153,7 @@ def test_the_extension_asks_for_nothing_more_than_it_needs():
 
 def form(context, name, **have):
     set_token(context, TOKEN)
-    return visit(context, f"/form/{name}?have={quote(json.dumps(have))}")
+    return visit(context, f"{JOB}/{name}?have={quote(json.dumps(have))}")
 
 
 def color(page, field):
@@ -167,11 +170,12 @@ def test_my_information_is_filled_and_nothing_else_is_touched(chrome):
         "country--country": "United States of America", "name--legalName--firstName": "Jordan", "name--legalName--lastName": "Quark",
         "address--addressLine1": "12 Elm Street", "address--city": "Springfield", "address--countryRegion": "Illinois", "address--postalCode": "62701",
         "phoneNumber--phoneType": "Mobile", "phoneNumber--phoneNumber": "5550100142"}
-    assert said.startswith("填好 9 处，本来就对 0 处。") and "还要你填：Have you worked here before?" in said and "没填上" not in said
+    assert said.startswith("填好 9 处，本来就对 0 处。") and "还要你填：County" in said and "没填上" not in said
+    assert "请核对：Have you worked here before?（按资料推断）" in said and page.is_checked("#w1")
     assert color(page, "address--city") == color(page, "country--country") == GREEN and not color(page, "phoneNumber--extension")
     assert page.evaluate("touched") == [] and not page.is_checked("[data-automation-id=phone-sms-opt-in]")
-    [line] = (config.LOCAL_DIR / "workday" / "fills.jsonl").read_text(encoding="utf-8").splitlines()
-    assert {r["state"] for r in json.loads(line)["results"]} == {"filled"} and "Springfield" not in line
+    [line] = fill_log()
+    assert {r["state"] for r in json.loads(line)["results"]} == {"filled", "check"} and "Springfield" not in line
 
 
 def test_what_i_entered_is_kept_until_i_say_so(chrome):
@@ -231,15 +235,24 @@ def test_an_unknown_entry_stops_new_ones_from_being_added(chrome):
 def test_a_choice_that_does_not_fit_is_left_empty(chrome):
     page = visit_with_choices(chrome, "['Select One', 'Mobile Home', 'Fax']")
     said = press(page, "填这一页")
-    assert "Phone Device Type（选项里没有）" in said and "还要你填：Have you" in said
+    assert "Phone Device Type（选项里没有）" in said and "还要你填：County" in said
     assert page.evaluate("state['phoneNumber--phoneType']") is None and not page.query_selector("body > [role=listbox]")
     assert color(page, "phoneNumber--phoneType") == ORANGE
     assert failures() == [{"id": "phoneNumber--phoneType", "state": "failed", "why": "选项里没有", "seen": ["Select One", "Mobile Home", "Fax"]}]
 
 
+def fill_log():
+    """插件不等日志写完就显示结果，这里等一下。"""
+    path = config.LOCAL_DIR / "workday" / "fills.jsonl"
+    for _ in range(100):
+        if path.exists() and path.read_text(encoding="utf-8").endswith("\n"):
+            break
+        time.sleep(0.05)
+    return path.read_text(encoding="utf-8").splitlines()
+
+
 def failures():
-    lines = (config.LOCAL_DIR / "workday" / "fills.jsonl").read_text(encoding="utf-8").splitlines()
-    return [r for r in json.loads(lines[-1])["results"] if r["state"] == "failed"]
+    return [r for r in json.loads(fill_log()[-1])["results"] if r["state"] == "failed"]
 
 
 def test_websites_under_another_name(chrome):
@@ -294,3 +307,105 @@ def test_a_double_click_fills_once(chrome):
     page.dblclick("text=填这一页")
     page.wait_for_function("() => [...document.querySelectorAll('*')].some(e => e.shadowRoot && /^填好/.test(e.shadowRoot.querySelector('p').textContent))")
     assert len(entries(page, "workExperience")) == len(entries(page, "education")) == 2 and len(entries(page, "websites")) == 1
+
+
+# ---------- 公司自己出的问题 ----------
+
+def test_questions_are_filled_from_local_details(chrome):
+    page = form(chrome, "questions")
+    said = press(page, "填这一页")
+    assert page.evaluate("state") == {
+        "primaryQuestionnaire--a1": "Yes", "primaryQuestionnaire--a2": "No", "primaryQuestionnaire--a3": "Open to discussion",
+        "personalInfoUS--ethnicity": "White (Not Hispanic or Latino) (United States of America)", "personalInfoUS--hispanicOrLatino": "No",
+        "personalInfoUS--veteranStatus": "I do not wish to self-identify",
+        **dict(zip(("signed-Month", "signed-Day", "signed-Year"), map(str, (date.today().month, date.today().day, date.today().year))))}
+    assert page.is_checked("#w1") and not page.is_checked("#w0")         # 以前没在这里工作过
+    assert not page.is_checked("#terms") and not page.is_checked("#certify")   # 条款和保证从不替我勾
+    assert color(page, "previousWorker--candidateIsPreviousWorker") == color(page, "personalInfoUS--hispanicOrLatino") == ORANGE
+    assert color(page, "primaryQuestionnaire--a1") == GREEN and not color(page, "primaryQuestionnaire--a5")
+    assert "请核对：Have you previously worked at Acme?（按资料推断）" in said and "连不上数据库" in said
+    for left in ("How Did You Hear About Us?", "Why do you want this role?", "Can you juggle?", "Which robots do you like?", "Yes, I have read and consent"):
+        assert left in said.split("还要你填：")[1]
+    assert page.evaluate("touched") == []
+
+
+@pytest.fixture
+def slow_answers(monkeypatch):
+    """服务慢慢地给：草稿晚一点才来。"""
+    seen = {}
+
+    def answer(conn, profile, asking, job, give):
+        seen["asked"] = {q["id"]: q for q in asking}
+        give("source--source", "LinkedIn", "按资料推断", True)
+        give("primaryQuestionnaire--a6", "Small ones", "本机资料", False)
+        time.sleep(seen.get("delay", 1.5))
+        give("primaryQuestionnaire--a4", "I like robots.\n\nA lot.", "草稿", True)
+        give("primaryQuestionnaire--a5", "Maybe", "答过的原题", False)
+
+    monkeypatch.setattr(assist.questions, "answer", answer)
+    return seen
+
+
+def test_answers_are_filled_as_they_come(chrome, slow_answers):
+    page = form(chrome, "questions")
+    page.click("text=填这一页")
+    page.wait_for_function("() => document.querySelector('[data-automation-id=selectedItem]')?.innerText === 'LinkedIn'")
+    assert page.input_value("#primaryQuestionnaire--a4") == ""                 # 草稿还没来，先来的已经填了
+    page.wait_for_function("() => state['primaryQuestionnaire--a4']")
+    page.wait_for_function("() => /^填好/.test([...document.querySelectorAll('*')].find(e => e.shadowRoot).shadowRoot.querySelector('p').textContent)")
+    said = page.locator("p[role=status]").inner_text()
+    assert page.evaluate("state['primaryQuestionnaire--a4']") == "I like robots.\n\nA lot."
+    assert "请核对：How Did You Hear About Us?（按资料推断）、Why do you want this role?（草稿）" in said and "Can you juggle?（选项里没有）" in said
+    assert page.is_checked("text=Small ones") and not page.is_checked("text=Big ones")
+
+    asked = slow_answers["asked"]
+    assert (asked["primaryQuestionnaire--a4"]["kind"], asked["primaryQuestionnaire--a4"]["limit"]) == ("textarea", 500)
+    assert asked["primaryQuestionnaire--a6"]["options"] == ["Big ones", "Small ones"]
+    assert not any(i.startswith("terms") or i.endswith("a7") for i in asked)
+
+
+def test_my_own_words_are_not_replaced_by_a_draft(chrome, slow_answers):
+    slow_answers["delay"] = 0
+    page = form(chrome, "questions", **{"primaryQuestionnaire--a4": "My words."})
+    said = press_all(page)
+    assert page.evaluate("state['primaryQuestionnaire--a4']") == "My words." and "Why do you want this role?（草稿）" not in said
+    assert page.locator("#replace").is_hidden()
+
+
+def press_all(page):
+    page.click("text=填这一页")
+    page.wait_for_function("() => /^填好/.test([...document.querySelectorAll('*')].find(e => e.shadowRoot).shadowRoot.querySelector('p').textContent)")
+    return page.locator("p[role=status]").inner_text()
+
+
+def test_turning_the_page_stops_waiting_for_answers(chrome, slow_answers):
+    page = form(chrome, "questions")
+    page.click("text=填这一页")
+    page.wait_for_function("() => document.querySelector('[data-automation-id=selectedItem]')")
+    page.evaluate("document.querySelector('ol li').textContent = 'Voluntary Disclosures'")
+    page.wait_for_function("() => [...document.querySelectorAll('*')].find(e => e.shadowRoot).shadowRoot.querySelector('p').textContent === '翻页了，已经停下。'")
+    page.wait_for_timeout(1800)
+    assert "primaryQuestionnaire--a4" not in page.evaluate("state")
+
+
+def test_my_alternative_major_is_used_and_marked(chrome):
+    path = config.PROFILE_PATH
+    path.write_text(path.read_text(encoding="utf-8").replace("  major: Statistics\n", "  major: Astrology\n  major_alternatives: [Alchemy, Physics]\n"), encoding="utf-8")
+    page = form(chrome, "experience")
+    assert "1. Field of Study（没有 Astrology，选了 Physics）" in press(page, "填这一页")
+    assert [s["fieldOfStudy"] for s in entries(page, "education")] == ["Physics", "Physics"]
+
+
+def test_the_review_page_is_saved_for_later(chrome):
+    page = form(chrome, "info")
+    press(page, "填这一页")
+    for _ in range(100):                                                     # 上一页的存档在后台写
+        if (config.LOCAL_DIR / "submitted").exists():
+            break
+        time.sleep(0.05)
+    page = visit(chrome, f"{JOB}/review", button="存一份这份申请")
+    assert press(page, "存一份这份申请").startswith("已存到本机")
+    [path] = (config.LOCAL_DIR / "submitted").iterdir()
+    text = path.read_text(encoding="utf-8")
+    assert "acme-JR1" in path.name and "My final words." in text and "12 Elm Street" in text and "存一份" not in text
+    assert page.evaluate("touched") == []
