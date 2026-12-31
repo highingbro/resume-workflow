@@ -1,4 +1,7 @@
 import os
+import time
+import types
+
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict
@@ -47,13 +50,16 @@ def conn(migrated_db: str):
 
 @pytest.fixture(autouse=True)
 def no_real_waiting(monkeypatch):
-    """net.get 的限速和退避不真的等，只记下要等多久；每个测试从零开始计时。"""
+    """net.get 的限速和退避不真的等，只记下要等多久；每个测试从零开始计时。
+
+    只换掉 net 里的那个 time：直接改 time.sleep，测试自己写的等待也会变成不等，快的电脑上碰巧能过，慢的就失败。
+    """
     from workflow import net
 
     waits: list[float] = []
     monkeypatch.setattr(net, "_last_request", {})
     monkeypatch.setattr(net, "_challenges", {})
-    monkeypatch.setattr(net.time, "sleep", waits.append)
+    monkeypatch.setattr(net, "time", types.SimpleNamespace(**{**vars(time), "sleep": waits.append}))
     return waits
 
 

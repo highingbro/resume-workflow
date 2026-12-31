@@ -6,9 +6,11 @@ import json
 import threading
 import time
 
+import numpy as np
 import pytest
 
 from workflow import assist, config
+from workflow.rag import embed
 
 TOKEN = "test-token"
 PROFILE = """profile:
@@ -49,6 +51,7 @@ def service(tmp_path, monkeypatch):
     (tmp_path / "Quark.pdf").write_bytes(b"%PDF fake")
     (tmp_path / "profile.yaml").write_text(PROFILE.replace("RESUME", (tmp_path / "Quark.pdf").as_posix()), encoding="utf-8")
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(embed, "embed", lambda texts: np.eye(len(texts)))      # 不加载真的向量模型：每道题都和别的不像
     monkeypatch.setattr(config, "PROFILE_PATH", tmp_path / "profile.yaml")
     monkeypatch.setattr(config, "LOCAL_DIR", tmp_path)
     server = assist.Server(0, TOKEN, assist.extension_origin())
