@@ -1,0 +1,12 @@
+# Copy to local/job_criteria.yaml, then run: python -m workflow.settings push
+terms_any: [Summer 2027]                # keep these terms anywhere
+terms_remote_only: [Spring 2027]        # keep these only when the job is remote
+graduation: "2028-05"
+us_only: true
+
+# Multiplies the match score. 1 is the highest.
+direction_weights:
+  AI Engineering: 1.0
+  Data Analytics: 0.9
+  Software Engineering: 0.8
+  Machine Learning: 0.7

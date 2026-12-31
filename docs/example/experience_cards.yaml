@@ -1,0 +1,16 @@
+# Copy to local/experience_cards.yaml, then run: python -m workflow.rag.cards import
+# One fact per card. Drafts may only claim what is written here, so be exact with numbers.
+# Skills must be names from data/skill_taxonomy.yaml.
+- id: F01
+  kind: project                         # work, project, course, research or skills
+  title: Campus shuttle assistant
+  period: 2026-03
+  statement: Built a question-answering bot over 200 pages of shuttle rules with an LLM API and keyword search; wrong answers fell from 18% to 6%.
+  skills: [Python, SQL]
+- id: F02
+  kind: work
+  title: Data intern
+  org: Globex Transit
+  period: 2025-01 to 2025-05
+  statement: Wrote SQL reports on 40,000 trips and replaced three weekly spreadsheets with one dashboard.
+  skills: [SQL, Excel, Tableau]

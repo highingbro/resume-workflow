@@ -1,0 +1,43 @@
+# Copy to local/profile.yaml. This file stays on your computer: it is never uploaded or sent to the LLM.
+# Everything here is made up. Leave out what you do not want filled in.
+profile:
+  first_name: Alex
+  last_name: Doe
+  preferred_first_name: Alex
+  email: alex.doe@example.com
+  phone: "+1 555-010-0142"
+  linkedin: https://www.linkedin.com/in/your-name
+  github: https://github.com/your-name
+  address_line1: 12 Elm Street
+  city: Springfield
+  state: IL
+  zip: "62701"
+  country: United States
+  school: Springfield State University
+  degree: Bachelor of Science
+  major: Statistics
+  major_alternatives: [Mathematics]     # tried in this order when a form does not list your major
+  enroll_date: "2025-09"
+  grad_date: "2028-05"
+  previous_education: []                # same fields: school, degree, major, enroll_date, grad_date
+  employment:                           # most recent first
+    - company: Globex Transit
+      title: Data Intern
+      start_date: "2025-01"
+      end_date: "2025-05"
+      location: Springfield, IL
+      description: "• Replaced three weekly spreadsheets with one dashboard."
+  resumes:
+    default: C:/path/to/resume.pdf      # add "AI Engineering: ..." and so on to use another resume for that direction
+
+# Answers to legal and demographic questions, written the way you would pick them on a form.
+preset:
+  work_auth: "Yes"                      # Are you legally authorized to work in the United States?
+  sponsorship: "No"                     # Will you now or in the future require sponsorship?
+  salary: Open to discussion
+  eeo:
+    gender: Decline to self-identify
+    race: Decline to self-identify
+    veteran: Decline to self-identify
+    disability: I do not want to answer
+  custom: {}                            # filled by the app when it asks you something new
