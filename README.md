@@ -28,30 +28,22 @@ What it does depends on the platform:
 
 ## Architecture
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
-flowchart TB
-  subgraph cloud["GitHub Actions, once a day (or run by hand)"]
-    A["Collect postings from the SimplifyJobs list<br/>and from Greenhouse and Ashby job boards"]
-    B["Filter by term, location, degree and age"]
-    C["Read descriptions, score them,<br/>extract requirements with the LLM"]
-    A --> B --> C
-  end
-  C --> DB[("Postgres + pgvector")]
-  subgraph mine["Your computer"]
-    UI["Streamlit UI<br/>choose, answer, review"]
-    W["Worker for Greenhouse and Ashby<br/>LangGraph + Playwright"]
-    X["Chrome extension for Workday<br/>+ local service"]
-    P["local/profile.yaml<br/>personal details"]
-  end
-  DB <--> UI
-  DB <--> W
-  DB <--> X
-  P --> W
-  P --> X
-  W --> F["Filled form: you check it and submit"]
-  X --> F
-```
+What happens to one posting, from being found to being sent. **Orange steps are yours, blue steps are done by the program.**
+
+<img src="docs/images/architecture.png" alt="The path of one posting: collected, filtered and scored every day; chosen by you; filled in by the worker, the extension or you, depending on the site; submitted by you" width="620">
+
+These are the parts behind it:
+
+| Part | Runs on | Started with | Steps |
+|---|---|---|---|
+| Daily collection | GitHub Actions, or your computer | `workflow.discover` | 1 to 3 |
+| Interface | Your computer | `app/main.py` | 4, and answering and approving in 5 |
+| Worker | Your computer | `workflow.worker` | 5 for Greenhouse and Ashby, and all drafts for the manual list |
+| Chrome extension and local service | Your Chrome and your computer | `workflow.assist` | 5 for Workday |
+| Postgres database | Supabase or your own | | Keeps jobs, scores, experience cards, drafts and the progress of each application, so the other parts can share them |
+| `local/profile.yaml` | Your computer | | Keeps your personal details. Only programs on your computer read it; it is not uploaded |
+
+The code is organised like this:
 
 | Folder | Contents |
 |---|---|

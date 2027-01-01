@@ -1,0 +1,27 @@
+%%{init: {"flowchart": {"wrappingWidth": 460, "nodeSpacing": 35, "rankSpacing": 40, "useMaxWidth": false, "subGraphTitleMargin": {"top": 8, "bottom": 22}}}}%%
+flowchart TB
+  subgraph daily["Runs every day by itself (GitHub Actions)"]
+    A["<b>1. Collect postings</b><br/>SimplifyJobs list, Greenhouse and Ashby job boards"]
+    B["<b>2. Filter</b><br/>Drop the wrong term, place or degree, and old ones"]
+    C["<b>3. Score</b><br/>The LLM reads what the job asks for;<br/>that is compared with your experience"]
+    A --> B --> C
+  end
+  C --> D["<b>4. Choose</b><br/>Click 要投 (apply) on the ranking page"]
+  D -->|Greenhouse, Ashby| W1["<b>5. Worker reads the form</b><br/>Finds answers, drafts open questions"]
+  W1 --> W2["Answer what it asks,<br/>then review and approve"]
+  W2 --> W3["Worker opens a browser<br/>and fills in the form"]
+  D -->|Workday| X1["<b>5. Log in and open the form</b>"]
+  X1 --> X2["Chrome extension fills<br/>the page you have open"]
+  D -->|Other sites| M1["<b>5. Worker writes drafts</b>"]
+  M1 --> M2["Fill in the form yourself,<br/>copying the drafts"]
+  W3 --> F["<b>6. Check it and press Submit</b>"]
+  X2 --> F
+  M2 --> F
+  F --> G["<b>7. Marked as applied</b><br/>Automatic for Greenhouse and Ashby;<br/>click 投完了 (done) for the others"]
+  classDef you fill:#ffe8cc,stroke:#d9822b,color:#222
+  classDef app fill:#e3edff,stroke:#4a76c9,color:#222
+  classDef both fill:#eeeeee,stroke:#999,color:#222
+  class D,W2,X1,M2,F you
+  class A,B,C,W1,W3,X2,M1 app
+  class G both
+  style daily fill:#f6f8fb,stroke:#b9c3d3
