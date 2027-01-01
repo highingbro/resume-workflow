@@ -1,155 +1,266 @@
-# Internship application workflow
+# Internship Application Workflow
 
-Finds new internship postings every day, ranks them against my experience, drafts answers that cite their sources, and fills in the application form. I check every form and press Submit myself.
+Collects internship postings every day, ranks them against your experience, drafts answers that cite their sources, and fills in application forms. You check every form and press Submit yourself.
 
-I built it for my own job search and use it for real applications. The interface and the code comments are in Chinese.
-
-**Stack:** Python, LangGraph, PostgreSQL with pgvector (Supabase), Playwright, Streamlit, GitHub Actions, a Chrome extension (Manifest V3), and an LLM behind an OpenAI-compatible API.
-
-## What it looks like
-
-The people, companies and text in these screenshots are made up.
-
-**Ranking.** Each required skill points to the experience that covers it and to the sentence in the posting that asks for it. Skills I have only used in a course count half.
+It runs on your own computer, with a Postgres database and an optional daily job on GitHub Actions. The interface is in Chinese.
 
 ![A ranked posting with the reasons for its score](docs/images/ranking.png)
 
-**Drafts.** Every sentence cites a fact about me (F) or a sentence from the posting (J). Code checks the citations before I see the draft.
+*Made-up data. Each required skill points to the experience that covers it and to the sentence in the posting that asks for it.*
 
-![A drafted answer with its sources listed below](docs/images/draft.png)
+## Who it is for
 
-**Form filling.** On Workday, a browser extension fills the page I have open. Green was filled and read back. Orange needs my attention: the city on the form differs from my profile, so it was left alone, and the last answer was inferred from my work history.
+Use it if:
 
-![The extension filling a Workday page](docs/images/extension.png)
+- you are looking for a software, AI or data internship, mainly in the US;
+- you can run Python from a command line and set up a Postgres database;
+- you want to read each application before it goes out.
 
-## How it works
+It is not meant for full-time jobs, for other fields, or for sending applications in bulk. Postings come from the [SimplifyJobs Summer 2027 list](https://github.com/SimplifyJobs/Summer2027-Internships) and from the Greenhouse and Ashby job boards of companies on that list.
+
+What it does depends on the platform:
+
+| Platform | Filling in the form | Submitting |
+|---|---|---|
+| Greenhouse, Ashby | The worker opens the form in a browser and fills it | You |
+| Workday | The Chrome extension fills the page you have open | You, after logging in yourself |
+| Lever, company sites | You fill it in. The app prepares drafts for open questions | You |
+
+## Architecture
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 flowchart TB
-  subgraph cloud["GitHub Actions, once a day"]
+  subgraph cloud["GitHub Actions, once a day (or run by hand)"]
     A["Collect postings from the SimplifyJobs list<br/>and from Greenhouse and Ashby job boards"]
     B["Filter by term, location, degree and age"]
     C["Read descriptions, score them,<br/>extract requirements with the LLM"]
     A --> B --> C
   end
   C --> DB[("Postgres + pgvector")]
-  subgraph mine["My computer"]
+  subgraph mine["Your computer"]
     UI["Streamlit UI<br/>choose, answer, review"]
     W["Worker for Greenhouse and Ashby<br/>LangGraph + Playwright"]
     X["Chrome extension for Workday<br/>+ local service"]
-    P["profile.yaml<br/>personal details"]
+    P["local/profile.yaml<br/>personal details"]
   end
   DB <--> UI
   DB <--> W
   DB <--> X
   P --> W
   P --> X
-  W --> F["Filled form: I check it and submit"]
+  W --> F["Filled form: you check it and submit"]
   X --> F
 ```
 
-1. **Collect and filter.** Rules decide what I could apply for at all: term, country, field, degree level, graduation date, and nothing older than 60 days.
-2. **Rank.** A rough score picks which descriptions are worth an LLM call. The LLM then extracts the requirements, and the final score is (0.35 × required skills + 0.10 × nice-to-have skills + 0.35 × semantic similarity + 0.20 × recency) × a weight for the type of role.
-3. **Answer.** Each form field goes through the same steps: rules, my saved details, answers I gave before, and only then the LLM, which sees the question but never my personal details. If nothing fits, the app asks me once and remembers.
-4. **Draft.** Hybrid search (full text and vectors, merged with reciprocal rank fusion) picks the relevant experience for an open question. The LLM writes a draft, code checks it, and a failed draft is rewritten, up to three attempts.
-5. **Fill.** The LangGraph workflow pauses for my answers and again for my review. Its state lives in Postgres, so the worker can be stopped and restarted between steps. After I approve, it fills the form and waits for me to submit.
-
-## Numbers
-
-From real use, 15 to 31 December 2026. The samples for forms and drafts are small.
-
-| What | Result |
+| Folder | Contents |
 |---|---|
-| Postings collected | 7,246, of which 5,224 were filtered out |
-| Descriptions read, for the postings kept | 1,696 of 2,022 (84%) |
-| Requirement extraction | 190 postings, about 1,800 tokens each, 1.6 s median |
-| Applications sent with it | 4 through the worker (Greenhouse, Ashby), 2 with the extension (Workday) |
-| Submission detected without my help | 4 of 4 worker applications |
-| Fields filled by the worker on those forms | 60 of 70 |
-| Extension, first real form | 29 of 34 fields; the rest were left empty and marked |
-| Extension, second real form | personal details 11 of 11, work and education 22 of 24, disclosures 3 of 3, company questions 2 of 10 |
-| Open questions with a draft that passed the check | 40 of 42 within three attempts, 15 on the first |
-| LLM tokens used in total | about 640,000 |
+| `workflow/` | Collecting, filtering, ranking, drafting, form filling, the worker and the local service |
+| `app/` | Pages of the Streamlit interface |
+| `extension/` | Chrome extension for Workday |
+| `db/migrations/` | Tables, search function, roles and row-level security |
+| `prompts/` | The three LLM prompts |
+| `data/skill_taxonomy.yaml` | Skill names the program recognises |
+| `docs/example/` | Example files for your own details |
+| `local/` | Your own files. You create this folder; git ignores it |
 
-## Design decisions
+[docs/design.md](docs/design.md) explains how it works inside, why, and how well it has done so far.
 
-**Code decides and the LLM fills gaps.** The path through the workflow, eligibility, scoring and choosing an option in a dropdown are all plain code. The LLM does three jobs: extract requirements, classify questions the rules do not recognise, and write drafts. An extracted skill is kept only if it appears in the posting.
+## Requirements
 
-**Drafts have to show their sources.** The check rejects sentences without a citation, numbers, skills or names that are not in the cited text, and claims about me that cite only the job posting. My first version of that last rule was too strict and blocked honest sentences such as "I have not used Power BI yet". It now applies only to sentences that claim experience.
+- Python 3.11
+- PostgreSQL with the `pgvector` extension. Supabase works; CI uses the `pgvector/pgvector:pg17` image.
+- An API key for Alibaba Cloud Model Studio (DashScope). Without one, nothing is scored for the ranking page and no drafts are written.
+- Google Chrome, only for the Workday extension
 
-**Is retrieval worth it with only 26 experience cards?** All of them fit in one prompt, so I compared the two on 18 drafts each. Retrieval passed the check 13 times and sending every card 14 times, but retrieval used 41% fewer tokens (1,741 against 2,966 per draft). In a blind comparison of 7 pairs I preferred retrieval 5 times. I kept it, knowing the sample is small.
+It is used on Windows 11 and tested on Ubuntu. macOS has not been tried.
 
-**Knowing whether an application went through.** Text like "thank you for your interest" also appears on forms that have not been submitted. The worker needs both a successful request to the platform's submission endpoint and the confirmation page. If it sees only the request, it asks me instead of guessing, because a wrong "not submitted" would make me apply twice.
+## Installation
 
-**A browser extension for Workday.** Workday needs an account for each company, and an automated browser was stopped by a bot check on all four postings I tried. I did not try to get around that. The extension runs in my own browser after I log in, and asks a service on my computer for values. That service accepts only requests with the right Host header, extension origin and token.
+The commands work in bash and in PowerShell, except where noted. Run them from the project folder.
 
-**Little access for the cloud job.** The daily job connects with a database role that cannot read my answers, drafts or applications, or the text of my experience cards.
-
-## Privacy and limits on automation
-
-- My name, contact details and address, and my answers to legal and demographic questions, stay in a file on my computer. They are not stored in the database or sent to the LLM. `python -m workflow.tools.canary` searches both for them.
-- My experience cards, saved answers to ordinary questions and the job descriptions do go to the database, and the parts needed for a draft go to the LLM.
-- The program never presses Submit, logs in, solves a CAPTCHA, ticks "I agree", or hides that a browser is automated.
-- Read the terms of the sites you use it on. They differ, and some restrict automation.
-
-## What it does not do yet
-
-- **The ranking is not learned.** The weights above are hand-set. I plan to train a logistic regression on my own labels, but the 42 labels so far all come from the top of the list, and a model trained on those would not know what a poor match looks like.
-- **Some platforms are manual.** Lever puts a CAPTCHA on submission. For Lever and company sites, the app keeps a list with drafts and a timer, and I fill in the form.
-- **Workday wording varies.** If no option matches my answer, the field stays empty and I choose. The last row of the extension results shows how much this matters for company questions.
-
-## Running it
-
-You need Python 3.11, a Postgres database with pgvector (I use Supabase), and an API key for an OpenAI-compatible LLM. The defaults are for Alibaba Cloud Model Studio.
+**1. Get the code and install the packages**
 
 ```bash
-python -m venv .venv                      # then activate it
+git clone https://github.com/highingbro/resume-workflow.git
+cd resume-workflow
+python -m venv .venv
+source .venv/bin/activate            # PowerShell: .venv\Scripts\Activate.ps1
 pip install --require-hashes -r requirements-local.lock
-playwright install chromium
-
-cp .env.example .env                      # fill in DATABASE_URL, DASHSCOPE_API_KEY and LLM_MODEL
-mkdir local
-cp docs/example/*.yaml local/             # replace the made-up details with yours
-
-python -m workflow.db migrate             # create the tables
-python -m workflow.settings push          # store the job criteria
-python -m workflow.rag.cards import       # store the experience cards
-python -m workflow.discover               # first run; reading everything can take several runs
+playwright install chromium          # Linux: playwright install --with-deps chromium
 ```
 
-Then start the parts you need:
+**2. Create your own files**
 
 ```bash
-python -m streamlit run app/main.py       # the interface
-python -m workflow.worker                 # drafts answers; fills Greenhouse and Ashby forms
-python -m workflow.assist                 # local service for the Workday extension
+cp .env.example .env
+mkdir local
+cp docs/example/*.yaml local/
 ```
 
-**Extension:** open `chrome://extensions`, turn on developer mode, choose "Load unpacked" and select the `extension` folder. Paste the token from `local/assist/token.txt` into the page that opens.
+Then edit:
 
-**Daily run:** run `python -m workflow.db discover-password`, then add `DISCOVER_DATABASE_URL` and `DASHSCOPE_API_KEY` as repository secrets and `LLM_MODEL` as a repository variable. The schedule is in `.github/workflows/discover.yml`.
+- `.env`: set `DATABASE_URL`, `DASHSCOPE_API_KEY` and `LLM_MODEL`.
+- `local/profile.yaml`: your contact details, school, jobs, the path to your resume, and your answers to questions such as work authorization.
+- `local/job_criteria.yaml`: terms, graduation month, and how much you want each type of role.
+- `local/experience_cards.yaml`: one card for each thing you have done. Scores and drafts use only what is on these cards.
 
-The `TRACKER_*` settings connect to a separate application tracker of mine. Without them, applications are not checked against or added to a tracker.
+**3. Create a file for past applications**
 
-## Tests
+The worker checks every job against a SQLite file of past applications, and an application fails if that file is missing. I use the database of a separate tracker. Without one, create an empty file:
+
+```bash
+python -c "import sqlite3; sqlite3.connect('local/tracker.db').execute('create table applications (company text, role text, url text, apply_url text, ats text, external_id text)')"
+```
+
+Set `TRACKER_DB_PATH=local/tracker.db` in `.env`.
+
+**4. Set up the database**
+
+```bash
+python -m workflow.db migrate
+python -m workflow.settings push
+python -m workflow.rag.cards import
+```
+
+**5. Collect postings for the first time**
+
+```bash
+python -m workflow.discover
+```
+
+A run stops after 35 minutes at most. The first time there is more to read than fits in one run, so run it again; it continues where it stopped.
+
+## Starting it
+
+| Command | What it does | When you need it |
+|---|---|---|
+| `python -m streamlit run app/main.py` | Opens the interface at http://127.0.0.1:8501 | Always |
+| `python -m workflow.worker` | Writes drafts and fills Greenhouse and Ashby forms | To draft and apply |
+| `python -m workflow.assist` | Answers the Chrome extension on `127.0.0.1:8765` | For Workday |
+
+Each one keeps running in its own terminal. Stop it with Ctrl+C.
+
+### Applying to a job
+
+1. On **今日排名** (today's ranking), click **要投** (apply) or **不投** (skip).
+2. For Greenhouse and Ashby, the worker reads the form. Answer what it asks on **待回答问题** (questions), then check everything and approve it on **审核队列** (review).
+3. A browser window opens with the form filled in. Check it, submit it, and keep the window open until the app shows 已提交 (submitted).
+4. Jobs on other platforms go to **手动投递清单** (manual list), with drafts you can copy. Click **投完了** (done) after you apply.
+
+### Installing the Workday extension
+
+1. Start `python -m workflow.assist`.
+2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `extension` folder.
+3. Paste the contents of `local/assist/token.txt` into the page that opens, and click the button to save and test the connection.
+
+On a Workday application, log in and use the panel on the right of each page:
+
+- **填这一页** fills the page. Green fields were filled and checked. Orange ones need your attention.
+- **记住这一页** saves the answers you typed yourself, so the same question is filled in next time.
+- On the Review page, **存一份这份申请** saves a copy to `local/submitted/`.
+
+![The extension filling a Workday page](docs/images/extension.png)
+
+## Configuration
+
+### `.env`
+
+| Name | Required | Meaning |
+|---|---|---|
+| `DATABASE_URL` | Yes | Postgres connection for programs on your computer. For Supabase, use the session pooler (port 5432) with the `postgres` role |
+| `DASHSCOPE_API_KEY` | For ranking and drafts | LLM key |
+| `LLM_MODEL` | For ranking and drafts | Model name, such as `deepseek-v4.1-flash` |
+| `LLM_BASE_URL` | No | Another DashScope address, for example for the international site |
+| `TRACKER_DB_PATH` | To apply with the worker | SQLite file of past applications, see step 3 |
+| `TRACKER_REPO_DIR`, `TRACKER_PYTHON`, `TRACKER_DATA_DIR` | No | For my own tracker program. Leave them empty |
+| `DISCOVER_DATABASE_URL` | For the daily job | Written by `python -m workflow.db discover-password` |
+| `PROFILE_PATH` | No | Where your details are. Default: `local/profile.yaml` |
+| `LOG_LLM_REQUESTS` | No | `true` saves every LLM request to `local/llm_requests/` |
+
+### Your files in `local/`
+
+| File | After a change |
+|---|---|
+| `profile.yaml` | Nothing. It is read each time |
+| `job_criteria.yaml` | Run `python -m workflow.settings push` |
+| `experience_cards.yaml` | Run `python -m workflow.rag.cards import --overwrite`, or edit the cards on the **经历库** page instead |
+
+### Limits in `workflow/config.py`
+
+| Name | Default | Meaning |
+|---|---|---|
+| `DISPLAY_TOP_N` | 10 | Jobs shown on the ranking page |
+| `MAX_PER_COMPANY` | 5 | Most jobs from one company, counting those you already chose to apply to |
+| `MAX_AGE_DAYS` | 60 | Older postings are ignored |
+| `LLM_TOP_K` | 30 | How many of the best matches the LLM reads |
+| `LLM_TOKEN_CAP` | 1,000,000 | LLM calls stop near this total for each model |
+| `TIME_BUDGET_MIN` | 35 | Longest run of `workflow.discover`, in minutes |
+
+## Deployment
+
+Only the daily collection runs in the cloud. The interface, worker and local service handle your personal details and listen only on your own computer, so do not put them on a server.
+
+To run the collection every day on GitHub Actions:
+
+1. Fork the repository and enable Actions in your fork.
+2. Run `python -m workflow.db discover-password`. It creates a password for a database role with limited access and writes `DISCOVER_DATABASE_URL` to `.env`.
+3. In the repository settings, add the secrets `DISCOVER_DATABASE_URL` and `DASHSCOPE_API_KEY`, and the variable `LLM_MODEL`.
+4. Start the `discover` workflow once by hand to check it. After that it runs daily at 14:37 UTC; change the time in `.github/workflows/discover.yml`.
+
+The logs contain only counts and error types. Anyone can read them if the repository is public.
+
+To update: pull the new code, install the packages again, and run `python -m workflow.db migrate`. If the extension changed, also restart `workflow.assist` and reload the extension and any open Workday page.
+
+## FAQ
+
+**The ranking page is empty.**
+Jobs appear after the LLM has read them. Check that `workflow.discover` has run and that `DASHSCOPE_API_KEY` and `LLM_MODEL` are set. If the option above the list shows only some platforms, switch it to 全部 (all). Then click 立即补抓 JD.
+
+**An application fails with "没有填 TRACKER_DB_PATH".**
+Do step 3 of the installation.
+
+**The manual list says an application could not be added to the tracker.**
+This is expected without a tracker program. The application itself is not affected.
+
+**The LLM quota is used up.**
+Scoring and drafting stop near `LLM_TOKEN_CAP`. Set another model in `.env`, and in the GitHub variable if you use the daily job. If your key has a higher limit, raise `LLM_TOKEN_CAP`.
+
+**Can I use another LLM provider?**
+It has only been used with DashScope. Requests go to `/chat/completions` in the OpenAI format but include DashScope's `enable_thinking` field, which other providers may reject. You would change that in `workflow/llm/client.py`.
+
+**The extension cannot connect.**
+Start `python -m workflow.assist`. If it says port 8765 is in use, another copy is probably running. If the token is refused, paste `local/assist/token.txt` again.
+
+**The extension left a field empty.**
+None of the site's options matched your details, so it did not guess. Choose one yourself.
+
+**I closed the worker while a form was open.**
+Start it again. Other steps continue on their own. For a form that was being filled, the app asks whether you had already submitted it.
+
+**The daily job stopped running.**
+GitHub turns off scheduled workflows in public repositories after 60 days without activity. Enable the workflow again on the Actions page.
+
+**How do I use it for another year?**
+Change the terms in `local/job_criteria.yaml` and `LISTINGS_URL` in `workflow/sources/simplify.py`. The new list must have the same format.
+
+**Importing cards fails with "词表里没有".**
+The skill name is not in `data/skill_taxonomy.yaml`. Use a name from that file or add yours.
+
+## Privacy
+
+- Your name, contact details and address, and your answers to legal and demographic questions, stay in `local/`. They are not stored in the database or sent to the LLM. To check, run `python -m workflow.tools.canary`; it also covers LLM requests if `LOG_LLM_REQUESTS` was on.
+- Experience cards, saved answers to ordinary questions, drafts and job descriptions are stored in your database. The parts needed for a draft are sent to the LLM.
+- The program never presses Submit, logs in, solves a CAPTCHA or ticks "I agree".
+- Some sites restrict automation. Read their terms before you use it there.
+
+## Development
 
 ```bash
 pip install --require-hashes -r requirements-local.lock -r requirements-dev.lock
-export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres   # an empty local database; the tests wipe it
+export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
 pytest -m "not browser"
 pytest -m browser
 ```
 
-There are more than 700 tests. The browser tests use a real Chromium with made-up forms and no network access. Both groups run in CI on every push.
-
-## Layout
-
-| Folder | Contents |
-|---|---|
-| `workflow/` | collecting, ranking, extraction, retrieval, the application workflow and the local service |
-| `app/` | Streamlit pages |
-| `extension/` | Chrome extension for Workday |
-| `db/migrations/` | tables, hybrid search function, roles and row-level security |
-| `prompts/` | the three LLM prompts |
-| `tests/` | tests and made-up form pages |
+`TEST_DATABASE_URL` must be an empty database on your own computer: the tests delete everything in it. In PowerShell, set it with `$env:TEST_DATABASE_URL = "..."`.
