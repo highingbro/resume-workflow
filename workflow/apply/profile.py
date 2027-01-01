@@ -15,8 +15,9 @@ from pathlib import Path
 import yaml
 
 from workflow import config
+from workflow.apply.options import MONTHS
 
-# 由几项拼出来的引用；#month、#year 取日期的一部分
+# 由几项拼出来的引用；#month、#year 取日期的一部分，#words、#numbers 是整个日期的两种写法：May 2030、05/2030
 _COMBINED = {"profile.full_name": ("first_name", "last_name"), "profile.location": ("city", "state", "country")}
 
 
@@ -61,7 +62,10 @@ class Profile:
         text = str(node).strip()
         if part:
             found = re.match(r"(\d{4})-(\d{2})", text)
-            return None if not found else found[1] if part == "year" else found[2]
+            if not found:
+                return None
+            year, month = found.groups()
+            return {"year": year, "month": month, "words": f"{MONTHS[int(month) - 1].title()} {year}", "numbers": f"{month}/{year}"}[part]
         return text
 
     def resume_ref(self, direction: str | None) -> str:

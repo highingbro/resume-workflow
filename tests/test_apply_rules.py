@@ -13,6 +13,27 @@ from workflow.llm import client
 
 # ---------- 规则 ----------
 
+@pytest.mark.parametrize("label, kind, value", [
+    ("When do you expect to graduate? Month and year", "text", "May 2030"), ("When do you expect to graduate?*", "textarea", "May 2030"),
+    ("When will you graduate from your current program?", "text", "May 2030"), ("When is your expected graduation?", "text", "May 2030"),
+    ("What is your expected graduation date (month and year)?", "text", "May 2030"), ("Expected graduation date", "text", "May 2030"),
+    ("What is your expected graduation date?", "textarea", "May 2030"), ("Education: Graduation date", "text", "May 2030"),
+    ("Graduation date (MM/YYYY)", "text", "05/2030"), ("Expected graduation (MM / YYYY)", "text", "05/2030"),
+    ("What is your expected graduation date?", "select", "2030-05"), ("When do you expect to graduate?", "select", "2030-05"),
+    ("Expected graduation year", "select", "2030"), ("What year do you expect to graduate?", "text", "2030"), ("Graduation month", "select", "05")])
+def test_graduation_is_recognised_and_written_as_asked(label, kind, value):
+    category, ref = by_rule(label, kind, "Acme")
+    assert category == "basic" and Profile({"profile": {"grad_date": "2030-05"}}).value(ref) == value
+
+
+@pytest.mark.parametrize("label", [
+    "When did you graduate?", "Do you expect to graduate before June 2030?", "Will you graduate by summer?", "When did you graduate from high school?",
+    "High school graduation date", "When do you graduate and when can you start full time?", "Graduation date (MM/DD/YYYY)",
+    "If you have a graduation date, tell us what you will do after it", "Are you a new graduate?",
+    "Do you have an undergraduate or graduate degree?", "When are you available to start?"])
+def test_other_questions_about_graduating_are_asked(label):
+    assert by_rule(label, "text", "Acme") is None
+
 
 @pytest.mark.parametrize("label, kind, expected", [
     ("First Name*", "text", ("basic", "profile.first_name")), ("Preferred First Name", "text", ("basic", "profile.preferred_first_name")),

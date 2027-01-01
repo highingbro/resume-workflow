@@ -50,13 +50,17 @@ BASIC = {
     r"^(discipline|major|field of study)$": ("profile.major", CHOICE | TEXT),
     r"\b(school|university)\b": ("profile.school", CHOICE | TEXT),
     r"(?<!what )\bdegree\b": ("profile.degree", CHOICE | TEXT),
-    r"\b(graduation (date|year)|expected graduation)\b": ("profile.grad_date", CHOICE | TEXT),
     r"\b(resume|cv)\b": ("profile.resumes", frozenset({"file"})),
 }
 # 表单上「工作经历」那一段的字段 → profile.employment 里的键
 EMPLOYMENT = {"company name": "company", "title": "title", "start date month": "start_date#month", "start date year": "start_date#year",
               "end date month": "end_date#month", "end date year": "end_date#year"}
 _SECTION = re.compile(r"^(Employment|Education)(?: (\d+))?: (.*)$")
+# 问我什么时候毕业，不管是「Expected graduation date」还是「When do you expect to graduate?」。问过去的（When did you…）不算
+_GRADUATION = re.compile(r"\b(graduation (date|month|year|term|semester)|(expected|anticipated|estimated|projected) (date of )?graduation|date of graduation)\b|"
+                         r"^when (do|will|are|is|would) your?\b.{0,40}\bgraduat(e|ing|ion)\b|^(in )?(what|which) (month|year|semester|term)\b.{0,40}\bgraduat(e|ing|ion)\b", re.I)
+_MONTH_AND_YEAR = re.compile(r"\bmonth( and | ?& ?| ?/ ?|, ?)year\b|\bmm ?/ ?yy(yy)?\b", re.I)
+_GRADUATION_MAX_WORDS = 16
 OPEN = re.compile(r"\b(why|describe|tell (us|me)|share|explain|elaborate|walk us through|what (excites|interests|motivates|draws|makes)|"
                   r"how (have|did|do|would|will) you|example of|in your own words)\b", re.I)
 # 联系地址、生日这类个人信息：profile.yaml 里没有，由我回答，只存本机
@@ -123,6 +127,22 @@ def name_questions(fields: list[dict]) -> list[dict]:
     return fields
 
 
+def _graduation(text: str, kind: str) -> str | None:
+    """问毕业时间的题填哪种写法。同时还问别的（能不能开始工作）、要具体到哪一天的，答不了。"""
+    both = _MONTH_AND_YEAR.search(text)
+    rest = _MONTH_AND_YEAR.sub(" ", text)
+    if not _GRADUATION.search(text) or len(text.split()) > _GRADUATION_MAX_WORDS or re.search(r"\b(and|or)\b|\bdd\b|\bday\b", rest, re.I) or \
+            any(p.search(text) for p in (_FOLLOW_UP, _YES_NO, _SOMEONE_ELSE)):
+        return None
+    if not both and re.search(r"\byear\b", text, re.I) and not re.search(r"\b(date|month)\b", text, re.I):
+        return "profile.grad_date#year"
+    if not both and re.search(r"\bmonth\b", text, re.I):
+        return "profile.grad_date#month"
+    if kind in CHOICE:
+        return "profile.grad_date"
+    return "profile.grad_date#numbers" if re.search(r"\bmm ?/", text, re.I) else "profile.grad_date#words"
+
+
 def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | None:
     """返回 (类别, 引用)；规则认不出返回 None。(basic, None) 和 (sensitive, None) 是没有现成答案的个人信息：问我，只存本机。"""
     whole = " ".join(mask_company(label, company).replace("*", " ").split())
@@ -140,6 +160,8 @@ def by_rule(label: str, kind: str, company: str) -> tuple[str, str | None] | Non
             return "basic", None
         if _STATUS.search(whole) or _STATUS_IN_TEXT.search(whole):
             return "sensitive", None
+    if kind != "file" and (ref := _graduation(text, kind)):
+        return "basic", ref
     if kind == "textarea" and len(text.split()) <= _BASIC_MAX_WORDS and re.search(_SALARY, text, re.I):
         return "sensitive", "preset.salary"
     if kind == "textarea":                       # 其他大段文本框不会是基本信息或敏感题
