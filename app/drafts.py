@@ -10,12 +10,13 @@ from workflow.apply import drafting
 _PROBLEMS = {"no citation": "没有写出处", "cites ids that were not given": "引用了不存在的编号", "numbers not in the cited text": "出处里没有这个数字",
              "skills not in the cited text": "出处里没有这个技能", "names not in the cited text": "出处里没有这个名字",
              "said about the applicant but only in the job description": "说的是你，但只有 JD 里提到，经历里没有",
+             "copies the job description": "照抄了 JD", "mostly repeats the job description": "大半在复述 JD，没有说你自己",
              "empty answer": "没有内容", "too long": "太长"}
 
 
 def problem(text: str) -> str:
     name, _, detail = text.partition(":")
-    return _PROBLEMS.get(name, name) + (f"：{detail.strip()}" if detail and name != "too long" else "")
+    return _PROBLEMS.get(name, name) + (f"：{detail.strip()}" if detail and name not in ("too long", "mostly repeats the job description") else "")
 
 
 def show(draft: dict) -> None:

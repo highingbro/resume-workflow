@@ -36,6 +36,17 @@ _NO_CLAIM = re.compile(r"\b(not yet|have not|haven't|have never|do not have|don'
 _NOT_NAMES = {"ai", "it"}                  # 大写但不是专有名词：经历里写 LLM 工具，草稿说 AI 工具，不算编造
 _ABOUT_COMPANY = re.compile(rf"{COMPANY}|\b(this|our|the) (company|organi[sz]ation|mission)\b|\b(join|work (at|for|with)) us\b", re.I)
 _COMPANY_SENTENCES = 12
+# 连着这么多个词和 JD 一样，就是照抄。2026 年的 74 篇旧草稿里有 58 篇这样，招聘的人一眼就看得出来
+COPIED_WORDS = 7
+# 题目里写的长度：「150 words max」「100-150 words」「up to 500 characters」。写着至少多少的不是上限
+_STATED_LIMIT = re.compile(r"(?P<least>\b(?:at least|minimum(?: of)?|min\.?)\s+)?(?:\d{2,5}\s*(?:-|–|to)\s*)?(?P<n>\d{1,2},\d{3}|\d{2,5})[\s-]*(?P<unit>words?|characters?|chars?)\b"
+                           r"(?P<after>\s*(?:minimum|min\b|or more))?", re.I)
+
+
+# 退回重写时，光说「没有出处」LLM 常常改不对：告诉它该怎么改
+_HOW_TO_FIX = {"no citation": "End the sentence with the id of the fact it rests on, or delete the sentence. This also applies to sentences about what the applicant wants.",
+               "copies the job description": "Say it in different words, or delete it.",
+               "mostly repeats the job description": "Replace job sentences with facts about the applicant."}
 
 
 @dataclass
@@ -72,8 +83,30 @@ def strip_citations(text: str) -> str:
     return re.sub(r"[ \t]+([.,!?;])", r"\1", re.sub(r"[ \t]{2,}", " ", _CITE.sub("", text))).replace(" \n", "\n").strip()
 
 
-def check(text: str, sources: Sources, limit: int) -> Checked:
+def stated_limit(question: str) -> tuple[int, str] | None:
+    """题目里写明的长度上限：(150, "words") 或 (500, "characters")。写了几个的取最小的。"""
+    found = [(int(m["n"].replace(",", "")), "words" if m["unit"].lower().startswith("word") else "characters")
+             for m in _STATED_LIMIT.finditer(question) if not m["least"] and not m["after"]]
+    return min(found) if found else None
+
+
+def copied(sentence: str, source: str) -> str | None:
+    """句子里和 JD 原句连着一样的那一段，不到 COPIED_WORDS 个词的不算。"""
+    def split_words(text: str) -> list[str]:
+        return re.findall(r"[a-z0-9']+", text.lower().replace("’", "'"))
+    mine, theirs = split_words(strip_citations(sentence)), f" {' '.join(split_words(source))} "
+    for start in range(len(mine) - COPIED_WORDS + 1):
+        end = start + COPIED_WORDS
+        if f" {' '.join(mine[start:end])} " in theirs:
+            while end < len(mine) and f" {' '.join(mine[start:end + 1])} " in theirs:
+                end += 1
+            return " ".join(mine[start:end])
+    return None
+
+
+def check(text: str, sources: Sources, limit: int, max_words: int | None = None) -> Checked:
     errors, citations = [], []
+    supported = only_from_job = 0
     taxonomy = load_taxonomy()
     allowed_names = set(words(sources.company)) | set(words(sources.texts.get("J0", ""))) | _NOT_NAMES      # J0 是职位名和公司名
     for sentence in split(text):
@@ -84,6 +117,11 @@ def check(text: str, sources: Sources, limit: int) -> Checked:
         if unknown := [i for i in ids if i not in sources.texts]:
             problems.append(f"cites ids that were not given: {', '.join(unknown)}")
         citations += [i for i in ids if i in sources.texts and i not in citations]
+        supported += bool(ids)
+        only_from_job += bool(ids) and all(i.startswith("J") for i in ids)
+        # 照抄 JD 的哪一句都算，不只看它引用的。J0 是职位名，可以原样写
+        if same := next((c for i, t in sources.texts.items() if i.startswith("J") and i != "J0" and (c := copied(sentence, t))), None):
+            problems.append(f"copies the job description: {same}")
         support = " ".join(sources.texts[i] for i in ids if i in sources.texts)
         if _CLAIM.search(plain) and not _NO_CLAIM.search(plain):      # 数字和技能要出自经历卡片，JD 里要求的不等于我有的
             mine = " ".join(sources.texts[i] for i in ids if i in sources.texts and not i.startswith("J"))
@@ -107,6 +145,10 @@ def check(text: str, sources: Sources, limit: int) -> Checked:
         errors.append({"sentence": "", "problem": "empty answer"})
     if length > limit:
         errors.append({"sentence": "", "problem": f"too long: {length} characters, the limit is {limit}"})
+    if max_words and (count := len(strip_citations(text).split())) > max_words:
+        errors.append({"sentence": "", "problem": f"too long: {count} words, the limit is {max_words}"})
+    if only_from_job > supported / 2:
+        errors.append({"sentence": "", "problem": f"mostly repeats the job description: {only_from_job} of {supported} sentences cite only job sentences"})
     return Checked(not errors, errors, citations)
 
 
@@ -118,15 +160,16 @@ def jd_sentences(title: str, company: str, text: str, about_company: str = "") -
     return {"J0": f"The job is {title} at {company}."} | {f"J{i}": s[:300] for i, s in enumerate(chosen, 1)}
 
 
-def user_message(question: str, limit: int, facts: dict[str, str], jd: dict[str, str], earlier: list[dict],
+def user_message(question: str, limit: int | str, facts: dict[str, str], jd: dict[str, str], earlier: list[dict],
                  previous: str | None, errors: list[dict] | None) -> str:
-    parts = [f"Question: {question}", f"Length limit: {limit} characters",
+    parts = [f"Question: {question}", f"Length limit: {limit if isinstance(limit, str) else f'{limit} characters'}",
              "Facts about the applicant:\n" + "\n".join(f"[{i}] {t}" for i, t in facts.items()),
              "Job description sentences:\n" + "\n".join(f"[{i}] {t}" for i, t in jd.items())]
     if earlier:
         parts.append("Earlier answers to similar questions:\n" + "\n---\n".join(strip_citations(a["answer_text"]) for a in earlier))
     if previous and errors:
-        problems = "\n".join(f"- {e['problem']}" + (f" | {e['sentence']}" if e["sentence"] else "") for e in errors)
+        problems = "\n".join(f"- {e['problem']}" + (f" | {e['sentence']}" if e["sentence"] else "") + (f" -> {how}" if (how := _HOW_TO_FIX.get(e["problem"].split(":")[0])) else "")
+                             for e in errors)
         parts.append(f"Your previous answer:\n{previous}\n\nIt failed these checks. Rewrite it so that every check passes:\n{problems}")
     return "\n\n".join(parts)
 
@@ -163,13 +206,16 @@ def write(conn: psycopg.Connection, job_id: int, question: str, *, run_id: str |
           max_chars: int | None = None) -> int:
     """写一稿，存进 drafts，返回编号。不在这里核对。额度用完抛 QuotaExhausted，调用失败抛 LLMCallError。"""
     usage.ensure_budget(conn)
-    limit = min(max_chars or _DEFAULT_LIMIT, _DEFAULT_LIMIT)
+    limit, max_words = min(max_chars or _DEFAULT_LIMIT, _DEFAULT_LIMIT), None
+    if stated := stated_limit(question):
+        number, unit = stated
+        limit, max_words = (limit, number) if unit == "words" else (min(limit, number), None)
     sources, facts, jd = sources_for(conn, job_id, question)
     previous = conn.execute(_LAST, {"question": question, "run_id": run_id, "job_id": job_id}).fetchone() if attempt > 1 else None
     earlier = answers.similar(conn, question, sources.company, source="approved_draft")
     prompt = config.DRAFT_PROMPT_PATH.read_text(encoding="utf-8")
     try:
-        reply = client.chat(prompt, user_message(question, limit, facts, jd, earlier, *(previous or (None, None))))
+        reply = client.chat(prompt, user_message(question, f"{max_words} words, and {limit} characters" if max_words else limit, facts, jd, earlier, *(previous or (None, None))))
     except client.LLMCallError:
         usage.record(conn, "draft", None, ok=False, job_id=job_id, run_id=run_id)
         raise
@@ -177,13 +223,13 @@ def write(conn: psycopg.Connection, job_id: int, question: str, *, run_id: str |
     # 存下这次给过的原文：核对和审核页都按它来，卡片以后改了也不影响
     return conn.execute("insert into drafts (run_id, job_id, question, attempt, text, citations) values (%s, %s, %s, %s, %s, %s) returning id",
                         (run_id, job_id, question, attempt, reply.text.strip(),
-                         Jsonb({"company": sources.company, "limit": limit, "texts": sources.texts}))).fetchone()[0]
+                         Jsonb({"company": sources.company, "limit": limit, "words": max_words, "texts": sources.texts}))).fetchone()[0]
 
 
 def verify(conn: psycopg.Connection, draft_id: int) -> bool:
     """核对一稿，结果写回 drafts。citations 里只留被引用到的原文。"""
     text, given = conn.execute("select text, citations from drafts where id = %s", (draft_id,)).fetchone()
-    result = check(text, Sources(given["company"], given["texts"]), given["limit"])
+    result = check(text, Sources(given["company"], given["texts"]), given["limit"], given.get("words"))
     used = {i: given["texts"][i] for i in result.citations}
     conn.execute("update drafts set check_passed = %s, check_errors = %s, citations = %s where id = %s",
                  (result.passed, Jsonb(result.errors), Jsonb({**given, "texts": used}), draft_id))

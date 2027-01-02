@@ -33,6 +33,8 @@ From real use, 15 to 31 December 2026. The samples for forms and drafts are smal
 
 **Drafts have to show their sources.** The check rejects sentences without a citation, numbers, skills or names that are not in the cited text, and claims about me that cite only the job posting. My first version of that last rule was too strict and blocked honest sentences such as "I have not used Power BI yet". It now applies only to sentences that claim experience.
 
+Cited is not the same as good. Of 74 drafts that had passed, 58 repeated seven or more words in a row from the posting. The check now also rejects copied passages and drafts where more than half of the sentences cite only the posting, and the prompt asks for answers built on what I have done.
+
 ![A drafted answer with its sources listed below](images/draft.png)
 
 *Made-up data. F marks a fact about the applicant, J a sentence from the job posting.*

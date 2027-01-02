@@ -277,13 +277,13 @@ def test_unsupported_sentences_are_caught(text, problem):
     ("I have not yet worked with Spark, but I want to. [J7]", None), ("The role asks for Spark, and my interest is in ranking. [J7][J3]", None)])
 def test_job_requirements_are_not_my_experience(text, only_job):
     sources = drafting.Sources("Acme", SOURCES.texts | {"J7": "You have 3+ years of experience with Spark."})
-    errors = [e["problem"] for e in drafting.check(text, sources, 500).errors]
+    errors = [e["problem"] for e in drafting.check(text, sources, 500).errors if e["problem"].startswith("said about")]
     assert errors == ([f"said about the applicant but only in the job description: {only_job}"] if only_job else [])
 
 
 def test_ordinary_words_and_the_job_title_are_not_names():
     assert drafting.check("I built an AI tool in Python over 40 PDFs. [F12]", SOURCES, 500).passed
-    assert drafting.check("The Data Intern work on ranking quality fits. [J3]", SOURCES, 500).passed          # 职位名
+    assert drafting.check("The Data Intern work on ranking quality fits. [J3] [F12]", SOURCES, 500).passed    # 职位名
 
 
 def test_company_introduction_comes_first():
@@ -294,6 +294,50 @@ def test_company_introduction_comes_first():
     assert "robots" in about and "teachers" in about and "lunch" not in about
     numbered = drafting.jd_sentences("Data Intern", "Acme", "You will build dashboards for schools.", about)
     assert numbered["J1"].startswith("Acme makes") and numbered["J3"] == "You will build dashboards for schools."
+
+
+JOB = drafting.Sources("Acme", {"J0": "The job is Data Engineering Intern for the Portfolio Team at Acme.",
+                                "J1": "You will split your time between supporting day-to-day feed maintenance and working on tooling.", "J2": "We care about ranking.",
+                                "F12": "Parser fix: Found that a file parser was skipping rows and rewrote it."})
+
+
+def troubles(text, **limits):
+    return [e["problem"].split(":")[0] for e in drafting.check(text, JOB, 500, **limits).errors]
+
+
+def test_copying_the_job_description_is_caught():
+    copy = "I found a parser skipping rows. [F12] I want to split my time between supporting day-to-day feed maintenance and tooling. [J1]"
+    result = drafting.check(copy, JOB, 500)
+    assert [e["problem"] for e in result.errors] == ["copies the job description: time between supporting day to day feed maintenance and"]
+    assert troubles(copy.replace("[J1]", "[F12] [J2]")) == ["copies the job description"]          # 引用写成别的也照样查
+    assert troubles("I found a parser skipping rows. [F12] Supporting feed maintenance needs the same care. [F12] [J1]") == []
+    assert troubles("I rewrote a parser. [F12] The Data Engineering Intern for the Portfolio Team at Acme fits. [J0]") == []       # 职位名可以原样写
+
+
+def test_a_draft_must_be_mostly_about_the_applicant():
+    mine, job = "I rewrote a parser. [F12]", "The team cares about ranking. [J2]"
+    assert troubles(f"{mine} {job}") == [] == troubles(f"{mine} {mine} {job} {job}")
+    assert troubles(f"{mine} {job} {job}") == ["mostly repeats the job description"]
+    assert troubles(f"{mine} The team cares about ranking, and I rewrote a parser. [J2] [F12] {job}") == []
+
+
+@pytest.mark.parametrize("question, limit", [
+    ("What do you want to get out of the program? (150 words max)", (150, "words")), ("Why us? 100-150 words", (150, "words")),
+    ("In 200 words or less, tell us why.", (200, "words")), ("Why Acme? Max 1,000 characters.", (1000, "characters")), ("Limit: 250-word answer", (250, "words")),
+    ("Why us? (300 words, 1500 characters)", (300, "words")), ("Write at least 50 words, 200 words max", (200, "words")),
+    ("Write at least 100 words about robots", None), ("Describe it (minimum 50 words)", None), ("Describe 3 projects from the last 12 months", None)])
+def test_length_written_in_the_question(question, limit):
+    assert drafting.stated_limit(question) == limit
+
+
+def test_a_rejected_draft_is_told_how_to_fix_it():
+    errors = drafting.check("I want to learn. I rewrote a parser. [F12]", JOB, 500).errors
+    message = drafting.user_message("Why?", 500, {"F12": "x"}, {}, [], "I want to learn.", errors)
+    assert "- no citation | I want to learn. -> End the sentence with the id" in message and "Length limit: 500 characters" in message
+
+
+def test_word_limit_is_checked():
+    assert troubles("I rewrote a parser. [F12]", max_words=4) == [] and troubles("I rewrote a file parser. [F12]", max_words=4) == ["too long"]
 
 
 def test_length_limit_ignores_citations():

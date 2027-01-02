@@ -11,7 +11,7 @@ import common
 import drafts
 from common import PLATFORMS, plain
 from workflow import config
-from workflow.apply import options, private, queue
+from workflow.apply import drafting, options, private, queue
 from workflow.apply.classify import question_norm
 from workflow.apply.profile import Profile, ProfileError, save_custom
 
@@ -145,7 +145,9 @@ def review(run: dict) -> None:
         with left:
             text = st.text_area("会填进去的文字", row["text"] or "", key=key, height=220)
             limit = f" / {row['max_chars']}" if row["max_chars"] else ""
-            st.caption(f"{len(text)}{limit} 字符" + ("" if text.strip() else "　会留空"))
+            stated = drafting.stated_limit(row["label"])
+            words = f"　{len(text.split())} / {stated[0]} 个词" if stated and stated[1] == "words" else ""
+            st.caption(f"{len(text)}{limit} 字符{words}" + ("" if text.strip() else "　会留空"))
         with right:
             if row["draft"]:
                 st.caption("草稿和出处" if row["draft"]["check_passed"] else ":red[草稿没有通过出处校验，标红的句子请核对或改掉]")
